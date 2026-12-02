@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191422">
+<meta name="version" content="202608191431">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -2848,22 +2848,6 @@ async function _qdList(){
     return out;
   }catch(e){ return []; }
 }
-// Drops drafts past the shared retention window so this store can't grow without bound. Uses
-// RETENTION_DAYS rather than its own number, so drafts and saved quotes can never drift onto
-// different clocks - and deletion is warned about beforehand by renderDashExpiring().
-async function _qdPrune(){
-  try{
-    var all = await _qdRead();
-    if(!all || typeof all!=='object') return;
-    var cutoff = (typeof _retentionCutoff==='function') ? _retentionCutoff() : (Date.now() - 30*24*60*60*1000);
-    await Promise.all(Object.keys(all).filter(function(k){
-      var r = all[k]; return !r || !r.ts || r.ts < cutoff;
-    }).map(function(k){
-      return storageSet('kat:quoteDrafts/'+_qdUserKey()+'/'+k, null).catch(function(){});
-    }));
-    _qdDrop();
-  }catch(e){}
-}
 function _qdApply(rec){
   if(!rec || !rec.fields) return;
   var container = document.getElementById('page-quote');
@@ -2878,80 +2862,6 @@ function _qdApply(rec){
   // This session now OWNS the restored draft rather than creating a second copy of it - so
   // continuing to type updates the same record instead of spawning a duplicate.
   _qdActiveId = rec.id || _qdNewId();
-}
-function _qdWhenTxt(ts){
-  var mins = Math.max(1, Math.round((Date.now()-(ts||0))/60000));
-  if(mins < 60) return mins+' minute'+(mins===1?'':'s')+' ago';
-  var hrs = Math.round(mins/60);
-  if(hrs < 24) return hrs+' hour'+(hrs===1?'':'s')+' ago';
-  var days = Math.round(hrs/24);
-  return days+' day'+(days===1?'':'s')+' ago';
-}
-// Offers any unfinished quotes when the Quote page opens. Shows a LIST rather than a single
-// yes/no, because there can legitimately be more than one now, and because the original bug was
-// precisely that a one-slot prompt offered the wrong quote with no way to see what it was.
-async function _qdMaybeOffer(){
-  try{
-    if(!document.getElementById('page-quote')) return;
-    // Never interrupt work already in progress.
-    var cur = _draftCapture('page-quote');
-    if(String((cur||{})['q-client']||'').trim()) return;
-    _qdPrune();
-    var list = await _qdList();
-    if(!list.length) return;
-    var rows = list.slice(0,6).map(function(r){
-      var L = _qdLabel(r.fields);
-      return '<button data-qd="'+escHtml(r.id)+'" style="display:block;width:100%;text-align:left;background:var(--surface);border:1.5px solid var(--light);border-radius:10px;padding:.6rem .7rem;margin-bottom:.5rem;cursor:pointer;font-family:inherit;">'
-        +'<div style="font-weight:800;font-size:.9rem;color:var(--black);">'+escHtml(L.who)+'</div>'
-        +(L.detail?'<div style="font-size:.76rem;color:var(--mid);font-weight:600;">'+escHtml(L.detail)+'</div>':'')
-        +'<div style="font-size:.72rem;color:var(--mid);">'+escHtml(_qdWhenTxt(r.ts))+'</div>'
-        +'</button>';
-    }).join('');
-    var ov = document.createElement('div');
-    ov.id = 'qd-restore-overlay';
-    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100000;display:flex;align-items:center;justify-content:center;padding:1rem;';
-    ov.innerHTML = '<div style="background:var(--white);border-radius:14px;max-width:420px;width:100%;padding:1.1rem;max-height:80vh;overflow:auto;">'
-      +'<div style="font-size:1rem;font-weight:800;margin-bottom:.2rem;">\uD83D\uDCBE Unfinished quote'+(list.length>1?'s':'')+'</div>'
-      +'<div style="font-size:.8rem;color:var(--mid);font-weight:600;margin-bottom:.7rem;">Pick one to carry on with, or start fresh.</div>'
-      + rows
-      +'<div style="display:flex;gap:.5rem;margin-top:.6rem;">'
-      +'<button id="qd-dismiss" style="flex:1;background:var(--surface);border:1.5px solid var(--light);border-radius:8px;padding:.55rem;font-family:inherit;font-weight:700;font-size:.8rem;cursor:pointer;">Start fresh</button>'
-      +'<button id="qd-delete-all" style="flex:1;background:none;border:1.5px solid #fca5a5;color:#b91c1c;border-radius:8px;padding:.55rem;font-family:inherit;font-weight:700;font-size:.8rem;cursor:pointer;">Delete all</button>'
-      +'</div></div>';
-    document.body.appendChild(ov);
-    ov.addEventListener('click', function(e){
-      var btn = e.target.closest('[data-qd]');
-      if(btn){
-        var id = btn.getAttribute('data-qd');
-        var rec = list.find(function(r){ return r.id===id; });
-        ov.remove(); _qdApply(rec);
-        return;
-      }
-      if(e.target.id==='qd-dismiss'){
-        ov.remove();
-        // Reported directly: "it just keeps asking me if I want to start fresh." Dismissing used
-        // to leave the drafts completely untouched, so the same panel reappeared on every single
-        // visit to the Quote page - the feature nagged instead of helping. Now each offered
-        // draft is MARKED dismissed rather than deleted: it stops being offered, but it is still
-        // stored and still recoverable until its retention expires, so saying "start fresh"
-        // never destroys work.
-        list.forEach(function(rec){
-          try{
-            rec.dismissed = true;
-            _qdDrop(); storageSet('kat:quoteDrafts/'+_qdUserKey()+'/'+rec.id, rec).catch(function(){});
-          }catch(_e){}
-        });
-        return;
-      }
-      if(e.target.id==='qd-delete-all'){
-        ov.remove();
-        _qdDrop();
-        list.forEach(function(r){ try{ storageSet('kat:quoteDrafts/'+_qdUserKey()+'/'+r.id, null).catch(function(){}); }catch(e){} });
-        return;
-      }
-      if(e.target===ov) ov.remove();
-    });
-  }catch(e){ console.warn('quote draft offer failed (non-fatal)', e); }
 }
 
 // Generic, reusable draft auto-save/restore for a form container - built once, not once per
@@ -3374,14 +3284,20 @@ async function storageSetArray(key, arr){
 // v1282: never write driver profiles / driver settings (logos, business names, selfies) unless the live copy was read
 // successfully this session. When that read times out the app keeps the built-in defaults, and ANY later save (a driver
 // finishing onboarding, a color backfill...) would upload those defaults over everyone's real data.
-var _GUARDED_COLLS = ['kat:driverProfiles','kat:driverSettings'];
+// v1426: also the shared per-driver / per-client collections that are written whole. A phone whose read of one timed out holds an empty
+// copy; its next save would upload that over EVERYONE's data (expenses, outside rides, fee ledger, client owners, imported clients, colors).
+var _GUARDED_COLLS = ['kat:driverProfiles','kat:driverSettings','kat:driverExpenses','kat:outsideRides','kat:feePayments','kat:clientOwners','kat:importedClients','kat:driverColors',
+  // v1426 (second pass): everything else that is written as a whole record and is read at boot.
+  'kat:driverVenmo','kat:driversLoggedIn','kat:globalSettings','kat:receipts','kat:kmPay','kat:lockedMileage','kat:clientTerminalPrefs','kat:userDriverMap','kat:driverColorVault',
+  // v1428: the rest of the whole-record collections that are read at boot.
+  'kat:passwords','kat:disabled','kat:subscriptions','kat:clientUnlockGrants','kat:clientUnlockRequests','kat:clientReqDriver','kat:feeWaiveRequests','kat:cautiousFlagRequests','kat:adminActions','kat:dispatchInvoices','kat:uiPrefs','kat:cautiousList','kat:deceasedClients','kat:hiddenClients'];
 function _unsafeToOverwrite(coll){
   try{ return fbDB && _GUARDED_COLLS.indexOf(coll)>=0 && !(window._fbReadOk && window._fbReadOk[coll]); }catch(e){ return false; }
 }
 function _refuseUnsafeWrite(coll){
   console.warn('Refused to write '+coll+': the live copy was not read successfully this session (protects logos, business names and selfies).');
   try{ if(typeof _logCrash==='function') _logCrash('guarded-write-refused', coll+' write blocked - live read had not succeeded'); }catch(e){}
-  try{ if(!window._guardToasted){ window._guardToasted=true; showToast('Could not reach saved profile data - change not saved. Reopen the app and try again.','error'); } }catch(e){}
+  try{ if(!window._guardToasted){ window._guardToasted=true; showToast('Could not reach the saved data - change not saved. Reopen the app and try again.','error'); } }catch(e){}
   return false;
 }
 async function storageSet(key, val) {
@@ -4652,7 +4568,7 @@ async function _expiringSoon(){
     var warnAt = _syncNow() - (RETENTION_DAYS-EXPIRY_WARN_DAYS)*24*60*60*1000;
     // v1348: only MY quotes. savedQuotes is one shared array, so without this the warning listed
     // other drivers' quotes (the list on the Quote page already filtered to the creator).
-    var _me=((currentUser&&currentUser.name)||'').trim();
+    
     (savedQuotes||[]).forEach(function(q){
       if(!q) return;
       if(!_quoteVisibleToMe(q)) return;
@@ -5131,20 +5047,20 @@ function maybShowTutorialBanner(){
 // of \u201cwhat is this dot and how do I use it\u201d never has to be retyped or drift.
 const _MTIP_HINT = 'See a small grey <b>\u24d8</b> next to a button? Tap it for a quick explanation of just that button \u2014 tap it again to close.';
 const TIP_DATA={
-  quote:{icon:'📋',title:'Quotes',text:'Price a trip and send it however the client prefers. Sedan starts selected \u2014 your first tap swaps it; tap more to send a side-by-side comparison instead of one price. Fare always rounds down, and you can type your own final price (the difference shows as an Adjustment). A date is required (the surcharges depend on it). Quotes save themselves \u2014 tap Send Quote to text, email or PDF it, or Schedule to book it like Quick Add. You\u2019ll be warned about duplicate quotes and about addresses that belong to another driver\u2019s client. '+_MTIP_HINT},
+  quote:{icon:'📋',title:'Quotes',text:'Price a trip and send it however the client prefers. Sedan starts selected \u2014 your first tap swaps it; tap more to send a side-by-side comparison instead of one price. Fare always rounds down, and you can type your own final price (the difference shows as an Adjustment). A date is required (the surcharges depend on it). Quotes save themselves \u2014 tap Send Quote to text, email or PDF it, or Schedule to book it like Quick Add. On an airport round trip the earlier date becomes the first leg automatically (you\u2019re asked to confirm if the pickup comes before the run), and a round trip can return to a different address. Saved quotes whose ride date has passed are offered for deletion. You\u2019ll be warned about duplicate quotes and about addresses that belong to another driver\u2019s client. '+_MTIP_HINT},
 
   dashboard:{icon:'🏠',title:'Dashboard',text:'Your income summary sits up top, then your action lists and upcoming rides. Tap any card to open the full details. Swipe left or right to jump between Home, Quote, Calendar, Clients, and Chat. '+_MTIP_HINT},
 
   cal:{icon:'📅',title:'Calendar',text:'Tap any ride to see its full details. The client\u2019s owner, the ride\u2019s driver, and admins can make changes or cancel it from there. Search by client, phone, driver, or type. '+_MTIP_HINT},
 
-  myrides:{icon:'📋',title:'My Rides & Confirmations',text:'The To Confirm tab shows tomorrow\'s rides needing a day-before text. Once a ride is underway, Ride Completed asks whether it was paid or should be invoiced instead (paid in advance? it skips that and goes straight to your odometer, extra tip, and gas price) \u2014 invoiced skips the payment questions and logs your mileage, then Invoice Paid lets you add the tip and close it out once it clears. A round trip works differently: Pause once dropped off, Resume heading back, and the app adds both legs together. If your maps app closes mid-ride, Resume Navigation relaunches it right where you left off \u2014 no need to redo anything. '+_MTIP_HINT},
+  myrides:{icon:'📋',title:'My Rides & Confirmations',text:'The To Confirm tab shows tomorrow\'s rides needing a day-before text (booking a ride for today or tomorrow offers that text right away). Start Ride stays until you start it; on an airport pickup tap Arrived \u2014 it asks whether to text the client, and No simply marks you arrived \u2014 then Ride Completed takes over. Once a ride is underway, Ride Completed asks whether it was paid or should be invoiced instead (paid in advance? it skips that and goes straight to your odometer, extra tip, and gas price) \u2014 invoiced skips the payment questions and logs your mileage, then Invoice Paid lets you add the tip and close it out once it clears. A round trip works differently: Pause once dropped off, Resume heading back, and the app adds both legs together. If your maps app closes mid-ride, Resume Navigation relaunches it right where you left off \u2014 no need to redo anything. '+_MTIP_HINT},
   clients:{icon:'👥',title:'Client List',text:'Your client list is private \u2014 no other driver can see it, and an admin needs a second admin\u2019s approval before they can, for 24 hours. Added automatically when a ride is scheduled \u2014 never from a quote alone \u2014 or import a spreadsheet. Each client has an owner, which decides who earns the fee if someone else drives them. Only the owner can start a transfer (\u22EF menu \u2192 Release / Transfer) \u2014 other drivers can\u2019t request a client. '+_MTIP_HINT},
 
-  income:{icon:'💰',title:'Income & Receipts',text:'Track gross fares, expenses, and net take-home here. Income always counts in the month the ride happened \u2014 an invoice paid weeks later still lands in the ride\u2019s month. It\'s added once the ride is marked paid. Your mileage rate is yours to set, no admin needed, and can change mid-year. '+_MTIP_HINT},
+  income:{icon:'💰',title:'Income & Receipts',text:'Track gross fares, expenses, and net take-home here. Income always counts in the month the ride happened \u2014 an invoice paid weeks later still lands in the ride\u2019s month. It\'s added once the ride is marked paid. Your mileage rate is yours to set, no admin needed, and can change mid-year. Avg Profit per Ride is what each ride leaves after tips, client fees and gas; Net Take-Home also subtracts your monthly expenses. '+_MTIP_HINT},
 
   chat:{icon:'💬',title:'Team Chat',text:'Offerings, Updates, and direct messages \u2014 all in one place. '+_MTIP_HINT},
 
-  team:{icon:'🚘',title:'Team & Driver Cards',text:'Team driver cards live here \u2014 tap Share Card or Download to send yours. '+_MTIP_HINT},
+  team:{icon:'🚘',title:'Team & Driver Cards',text:'Team driver cards live here \u2014 tap Share Card or Download to send yours. A driver with more than one vehicle shows as a stack \u2014 tap it to flip through the cards, and Download asks which one. '+_MTIP_HINT},
 
   myprofile:{icon:'<svg viewBox="0 0 24 24" width="18" height="18" style="vertical-align:-3px" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="2.2"/><circle cx="8" cy="10.2" r="2.1"/><path d="M5 15.4c.3-1.7 1.6-2.6 3-2.6s2.7.9 3 2.6"/><line x1="14" y1="9" x2="19" y2="9"/><line x1="14" y1="12.4" x2="19" y2="12.4"/></svg>',title:'Profile &amp; Settings',text:'My Info, Account Settings, and \u2014 for admins \u2014 Access control and Pricing. Most fields explain themselves right where they are. '+_MTIP_HINT},
 
@@ -5461,7 +5377,7 @@ function _mergeRideEdit(server, base, mine, editedAt, who){
   });
   // v1382: every edit stays in the history, stamped with when it was MADE. An edit that left no history line of its own gets one.
   var by=who||'Someone', fmt=function(v){ var t=(v===undefined||v===null||v==='')?'(blank)':(typeof v==='object'?JSON.stringify(v):String(v)); return t.length>50?t.slice(0,47)+'\u2026':t; };
-  var baseTrailN=(base&&Array.isArray(base.trail))?base.trail.length:0;
+  
   var mineAdded=(Array.isArray(mine.trail)?mine.trail:[]).filter(function(x){ return !(base&&Array.isArray(base.trail)&&base.trail.some(function(b){ return b&&x&&b.ts===x.ts&&b.by===x.by&&b.action===x.action; })); });
   if(!mineAdded.length && changedByMe.length){
     tr.push({ by:by, action:'Edited '+changedByMe.join(', ')+' while offline', ts:editedAt||Date.now(), offline:true });
@@ -7472,8 +7388,8 @@ function updateSprinterHoursEstimate(prefix){
   const box = document.getElementById(prefix+'-sprinter-hours-box');
   const rateDisp = document.getElementById(prefix+'-sprinter-rate-display');
   if(!box) return;
-  const type = (document.getElementById(prefix+'-type')||{}).value;
-  const vehicle = prefix==='q' ? (document.getElementById('q-ride')||{}).value : (document.getElementById(prefix+'-vehicle')||{}).value;
+  
+  
   const isEligible = false;   // v1363: the Sprinter bills by the mile now, so the hours box never shows
   box.style.display = isEligible ? 'block' : 'none';
   if(!isEligible) return;
@@ -8384,11 +8300,15 @@ function _apCmp(a,b){
   if(a.t && b.t && a.t!==b.t) return a.t<b.t?-1:1;
   return 0;
 }
+function _apYearOk(d){ var y=parseInt((d||'').slice(0,4),10); return y>=2000 && y<=2100; }
 function apAutoOrder(p){
   if(_apOrdBusy) return;
   var tEl=document.getElementById(p+'-type'); if(!tEl || tEl.value!=='AP ROUND TRIP') return;
   var a=_apLegKey(p,false), b=_apLegKey(p,true);
   if(!a.d || !b.d) return;
+  // v1431: typing a date by keyboard passes through years like 0002 / 0020 / 0202; those must never count (Morgan's video: the return date
+  // typed as 12/10/0002 looked "earlier", flipped the legs and left the first date at year 0002).
+  if(!_apYearOk(a.d) || !_apYearOk(b.d)) return;
   if(_apCmp(a,b)<=0) return;
   _apOrdBusy=true;
   try{
@@ -8403,11 +8323,20 @@ function apAutoOrder(p){
     showToast(toPickup?'Earlier date is the AP Pickup, so it is now the first leg — check the addresses':'Earlier date is the AP Run, so it is now the first leg — check the addresses');
   } finally { _apOrdBusy=false; }
 }
-document.addEventListener('change', function(ev){
-  var id=ev.target && ev.target.id;
-  if(id==='q-date'||id==='q-time'||id==='q-rt-date'||id==='q-rt-time') apAutoOrder('q');
-  else if(id==='qa-date'||id==='qa-time'||id==='qa-rt-date'||id==='qa-rt-time') apAutoOrder('qa');
-});
+// v1431: do not reorder while the person is still typing. A change is only acted on after the field has been left (or ~1.2 s of quiet
+// with no date/time box focused), so half-typed dates are never compared.
+var _apTimers={};
+var _apIds={q:['q-date','q-time','q-rt-date','q-rt-time'], qa:['qa-date','qa-time','qa-rt-date','qa-rt-time']};
+function _apSchedule(p, ms){
+  clearTimeout(_apTimers[p]);
+  _apTimers[p]=setTimeout(function(){
+    var ae=document.activeElement; if(ae && _apIds[p].indexOf(ae.id)>=0){ _apSchedule(p, 800); return; }   // still in one of the boxes
+    apAutoOrder(p);
+  }, ms);
+}
+function _apWhich(id){ return _apIds.q.indexOf(id)>=0 ? 'q' : (_apIds.qa.indexOf(id)>=0 ? 'qa' : null); }
+document.addEventListener('change', function(ev){ var p=_apWhich(ev.target && ev.target.id); if(p) _apSchedule(p, 1200); });
+document.addEventListener('focusout', function(ev){ var p=_apWhich(ev.target && ev.target.id); if(p) _apSchedule(p, 250); });
 // Save-time check: AP Pickup first (earlier than the AP Run) is unusual, so make sure it is intended.
 async function _confirmIfPickupBeforeRun(p){
   var tEl=document.getElementById(p+'-type'); if(!tEl || tEl.value!=='AP ROUND TRIP') return true;
@@ -10645,7 +10574,7 @@ function renderSavedQuotes(){
   // commercially sensitive in a way a completed ride isn't — rides are dispatch, quotes are
   // negotiation. If admin oversight of quotes is wanted later it should be a deliberate,
   // clearly-labelled view, not a side effect of everyone sharing one array.
-  const me=(currentUser?.name||'').trim();
+  
   const mine=(savedQuotes||[]).filter(function(q){
     if(!q) return false;
     return _quoteVisibleToMe(q);   // v1411: Kat and Morgan see each other's too
@@ -11630,7 +11559,7 @@ function _prefillFromClientRequest(req){
   // happens first) and the legs are swapped into order here with "pickup first" switched on.
   if(req.type==='AP ROUND TRIP' && req.rtFirstLeg==='AP PICK UP'){
     try{
-      var _depTermAddr = (typeof TERMINAL_ADDRESSES!=='undefined' && (TERMINAL_ADDRESSES[req.terminal]||'')) || req.destination || '';
+      
       var _arrTerm = req.rtTerminal || req.terminal;
       var _arrTermAddr = (typeof TERMINAL_ADDRESSES!=='undefined' && (TERMINAL_ADDRESSES[_arrTerm]||'')) || '';
       var _fl = req.flightDepTime ? ('Flight leaves at '+req.flightDepTime) : '';
@@ -12571,7 +12500,9 @@ function _ridePaidTag(r){
 // v1369: true once a ride's scheduled time has passed. Past that point the driver's next action is finishing the ride, not starting it, so
 // "Ride Completed" replaces "Start Ride" (a client who texts first, or a ride that simply happened, no longer needs the arrival text).
 function _ridePastTime(r){
-  try{ return !!r && !r.rideStartedAt && r.status!=='paid' && typeof _hoursUntilRide==='function' && _hoursUntilRide(r) < 0; }catch(e){ return false; }
+  // v1423: no longer based on the clock. Start Ride stays until arrival has been handled (text sent, or marked arrived without a text);
+  // from then on the one action left is Ride Completed. A delayed flight no longer swaps Start Ride away at the scheduled time.
+  try{ return !!r && !r.rideStartedAt && r.status!=='paid' && !!r.arrivalSentAt; }catch(e){ return false; }
 }
 function _isRideWithinHoursSymmetric(r, hours){
   var h = _hoursUntilRide(r);
@@ -12964,7 +12895,7 @@ function renderMyCal(){
       // Same gate as the ride modal's own Start Ride button: not paid, within the
       // 12-hour pre-ride window, and not already being tracked (either shows "Live
       // tracking" above, or would be redundant to offer starting it again).
-      const _canStartHere = r.status!=='paid' && _isRideWithinHours(r,12) && isMyDrivingRide(r);
+      const _canStartHere = r.status!=='paid' && !r.rideStartedAt && _isRideWithinHours(r,12) && isMyDrivingRide(r);   // v1425: a ride already started never shows Start Ride again
       // THE FIX (v1238), reported directly with a screenshot: Start Ride and the price used to
       // be flex-siblings in the SAME wrapped row - both refusing to shrink, so whenever the row
       // wrapped they landed crammed side by side. Price now lives up with the client name instead
@@ -17332,8 +17263,8 @@ function editTypeChanged(){
 // The hours box only matters for a Sprinter Van on a plain Round Trip (the one case that bills by the hour).
 function _editSprinterHoursVisibility(){
   const g=document.getElementById('edit-sprinter-hours-group'); if(!g) return;
-  const v=((document.getElementById('edit-vehicle')||{}).value||'').replace('+XXL','');
-  const t=(document.getElementById('edit-type')||{}).value;
+  
+  
   g.style.display = 'none';   // v1363: the Sprinter no longer bills by the hour
 }
 
@@ -17568,7 +17499,7 @@ async function saveRideEdits(){
   r.private   = !!document.getElementById('edit-private')?.checked;
   r.home      = document.getElementById('edit-home').value.trim();
   // v1405: extra stops (count + addresses) and, for a plain Round Trip, the return drop-off address are editable here too.
-  var _stopsBefore = Math.max(0, parseInt(r.xstop==='Y'?1:r.xstop)||0);
+  
   try{
     var _nStops = stopRows('edit').length;
     r.xstop = _nStops; r.xstopAddr = _nStops>0 ? getStopAddresses('edit').join('; ') : '';
@@ -19951,7 +19882,7 @@ function rideActionBarHtml(rid){
     +'<div style="display:flex;gap:5px;flex-wrap:wrap;width:100%;">'
     +(_ridePastTime(r)
       ? '<button onclick="_dashRideCompletedPrompt('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">&#9989; Ride Completed</button>'
-      : '<button onclick="openStartRide('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">&#128663; Start Ride</button>')
+      : (r.rideStartedAt ? '' : '<button onclick="openStartRide('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">&#128663; Start Ride</button>'))
     +'</div></div>';
 }
 
@@ -24011,6 +23942,9 @@ function clearQuoteForm(){
   if(typeof restoreStopRows==='function') restoreStopRows('q', 0, ''); var _qac=document.getElementById('q-add-client'); if(_qac) _qac.checked=true;
   const qDate=document.getElementById('q-date'); if(qDate) qDate.value='';
   const qTime=document.getElementById('q-time'); if(qTime) qTime.value='';
+  // v1430: the return leg's date/time were never cleared, so a leftover return date from the last quote could be EARLIER than the new first date
+  // and the date-based ordering (v1422) flipped the new trip to pickup-first.
+  ['q-rt-date','q-rt-time'].forEach(function(id){ var e=document.getElementById(id); if(e) e.value=''; });
   _qFinalOv=null;                                   // v1286: a fresh quote starts at the calculated price
   try{ var _qfp=document.getElementById('q-final-price'); if(_qfp) _qfp.value=''; }catch(e){}
   try{ var _qsh=document.getElementById('q-sprinter-hours'); if(_qsh) _qsh.value=''; }catch(e){}
@@ -24528,6 +24462,8 @@ function refreshDash(){
         // the button it was actually an alternative to (reported directly as looking "slapped
         // in"). That choice now lives inside the Ride Completed prompt itself instead of being
         // pre-decided by a standalone link sitting underneath everything else.
+        // v1423: two branches above can each push Ride Completed (past-time ride + arrival text sent) - keep only one.
+        var _rcSeen=false; _btns=_btns.filter(function(x){ if(/Ride Completed/.test(x)){ if(_rcSeen) return false; _rcSeen=true; } return true; });
         return '<div style="display:flex;gap:.4rem;width:100%;">'+_btns.join('')+'</div>';
       })()}
     </div>`;
@@ -25914,7 +25850,24 @@ function renderDashIncome(){
       ${card('Gross','$'+grossAll.toFixed(2),'var(--green)')}
       ${card('Net','$'+net.toFixed(2), net>=0?'var(--green)':'#dc2626')}
       ${card('Total Rides',count,'var(--gold)')}
-    </div>`;
+    </div>`+_expensesNotLoadedNote();
+}
+// v1426: when this phone's read of the saved monthly expenses timed out, Net is missing the expenses and reads too high. Say so, with a retry.
+function _expensesNotLoadedNote(){
+  try{
+    var ok=window._fbReadOk && window._fbReadOk['kat:driverExpenses'];
+    var timedOut=(window._storageTimeouts||[]).indexOf('kat:driverExpenses')>=0;
+    if(!fbDB || ok || !timedOut) return '';
+    return '<div style="margin-top:.6rem;background:#fff7ed;border:1.5px solid #fdba74;border-radius:8px;padding:.55rem .7rem;font-size:.78rem;color:#9a3412;line-height:1.4;">'
+      +'\u26a0\ufe0f Your saved monthly expenses have not loaded on this phone, so Net is too high. '
+      +'<span onclick="_retryExpensesLoad()" style="font-weight:800;text-decoration:underline;cursor:pointer;">Try again</span></div>';
+  }catch(e){ return ''; }
+}
+async function _retryExpensesLoad(){
+  try{ await loadExpenses(); }catch(e){}
+  try{ if(window._fbReadOk && window._fbReadOk['kat:driverExpenses']){ window._storageTimeouts=(window._storageTimeouts||[]).filter(function(k){ return k!=='kat:driverExpenses'; }); showToast('Expenses loaded'); } else showToast('Still could not reach your expenses','error'); }catch(e){}
+  try{ renderDashIncome(); }catch(e){}
+  try{ if(typeof renderIncome==='function') renderIncome(); }catch(e){}
 }
 
 // ═══════════════════════════════════════════
@@ -31031,9 +30984,21 @@ async function saveMyExpenses(){
     if(label && amount > 0) items.push({ label, amount });
   });
   if(!driverExpenses) driverExpenses = {};
+  // v1426: if this phone has not read the live expenses this session, try once more now. If that still fails, refuse - saving from an
+  // empty copy used to upload an empty list over every driver's expenses.
+  if(fbDB){
+    try{
+      if(fbDB && !(window._fbReadOk && window._fbReadOk['kat:driverExpenses'])){ await loadExpenses(); }
+    }catch(e){}
+    if(fbDB && !(window._fbReadOk && window._fbReadOk['kat:driverExpenses'])){
+      showToast('Could not reach your saved expenses - nothing was changed. Check your connection and try again.','error'); return;
+    }
+  }
   driverExpenses[dName] = items;
   try {
-    await storageSet('kat:driverExpenses', driverExpenses);
+    // Only THIS driver's entry is written (never the whole record), so nobody else's expenses can be overwritten.
+    const _ok = await storageSetOne('kat:driverExpenses', dName, items, driverExpenses);
+    if(_ok===false){ showToast('Expenses were not saved - try again','error'); return; }
     showToast('✓ Monthly expenses saved');
   } catch(e){ console.error(e); showToast('Could not save expenses','error'); return; }
   toggleExpensesEdit(true);   // close edit mode
@@ -34852,9 +34817,27 @@ async function dashSendArrival(id){
   // (no Arrived, so no way through the completion flow when the client texts first). Type the number here, or skip the text.
   if(!clientPhoneFor(r)){ _showArrivalNoPhone(id); return; }
   var when=fmtTime12(r.time)||'the scheduled time';
-  var ok=await askConfirm('Send the arrival text to '+(r.client||'this client')+'?\n\nPickup scheduled at '+when+'.', {yes:'Send text',title:'Send arrival text?'});
-  if(!ok) return;   // stay on the dashboard, row remains
+  // v1425: the original yes/no question. Yes opens the text; No flows on as if it had been sent (marked arrived, no text).
+  // Tapping outside the box cancels (nothing changes).
+  var _ans=await _dlgSerial(function(){ return showConfirmModal({
+    icon:'\u2753', iconBg:'#3a2a10', title:'Send arrival text?',
+    message:escHtml('Send the arrival text to '+(r.client||'this client')+'?\n\nPickup scheduled at '+when+'.'),
+    buttons:[
+      {label:'No', style:'secondary', value:'skip'},
+      {label:'Send text', style:'primary', value:true}
+    ]}); });
+  if(_ans==='skip'){ await _markArrivedNoText(id); return; }
+  if(_ans!==true) return;   // Cancel / tapped outside: stay on the dashboard, row remains
   sendArrivalText(id);
+}
+async function _markArrivedNoText(id){
+  var r2=_rideById(id); if(!r2) return;
+  r2.arrivalSentAt=_syncNow(); r2.arrivalNoText=true; touchRide(r2,'marked arrived (no text)');
+  _protectRide(r2.id);
+  try{ var ok=await saveRides(); if(ok) window._pendingUnsavedRideIds.delete(r2.id); }catch(e){}
+  try{ if(typeof refreshDash==='function') refreshDash(); }catch(e){}
+  try{ if(typeof renderRideView==='function' && activeRideId===id) renderRideView(r2); }catch(e){}
+  showToast('\u2713 Marked arrived \u2014 no text sent');
 }
 function sendConfText(id){
   if(!confirmTextGate()) return;
@@ -40124,11 +40107,6 @@ function rtFirstLegType(p){
   return (el && el.checked) ? 'AP PICK UP' : 'AP RUN';
 }
 function qaRtFirstLegType(){ return rtFirstLegType('qa'); }
-// The type that decides which address box holds the airport: an AP Round Trip is laid out like its FIRST leg.
-function _effType(p){
-  var t=(document.getElementById(p+'-type')||{}).value||'';
-  return (t==='AP ROUND TRIP') ? rtFirstLegType(p) : t;
-}
 
 // Updates every label and field that depends on which leg actually happens first - the section
 // header, both surcharge labels, both leg-ready checkboxes, the return-leg flight/terminal
