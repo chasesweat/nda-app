@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191438">
+<meta name="version" content="202608191441">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -2993,21 +2993,39 @@ async function initFirebase(){
     firebase.initializeApp(firebaseConfig);
     // v1403: force long-polling instead of websockets. Slow cold loads / "did not answer in 8s -
     // database reports connected" reads (mostly Kat's iPhone) point at websockets stalling on
-    // cellular/Safari. Must run BEFORE the first firebase.database(). To revert: set
+    // cellular/Safari. (v1439: this call was on the wrong object; fixed below.) To revert: set
     // localStorage 'nda-fb-transport' = 'ws' (or delete this block).
     window._fbTransport = 'default';
+    fbDB  = firebase.database();
+    // v1439: the v1403 switch above never worked. In the Firebase 9 'compat' library these two functions live on the database INSTANCE
+    // (firebase.database().INTERNAL), not on firebase.database.INTERNAL, so the app has been on the default mode all along (every crash-log
+    // entry says transport: default). Called right after the instance is created and before any read, as the library requires.
     try{
       var _pref=''; try{ _pref=localStorage.getItem('nda-fb-transport')||''; }catch(_e){}
-      var _I = firebase.database && firebase.database.INTERNAL;
+      var _I = fbDB.INTERNAL;
       if(_pref==='ws' && _I && typeof _I.forceWebSockets==='function'){ _I.forceWebSockets(); window._fbTransport='websocket'; }
       else if(_I && typeof _I.forceLongPolling==='function'){ _I.forceLongPolling(); window._fbTransport='long-polling'; }
     }catch(_e){ window._fbTransport='default (force failed)'; }
-    fbDB  = firebase.database();
     fbRef = (path) => fbDB.ref(path);
     // v1257: start watching connection state immediately. It used to start only inside
     // setupRealtimeListeners() - the last step of loading - so a load that stalled never knew
     // whether the database was even reachable, and the banner could not say.
     try{ _watchConnection(); }catch(_e){}
+    // v1439: if live data has not arrived 20 s after opening while the phone says it has signal, the chosen connection mode (long-polling or
+    // websocket) is not getting through on THIS phone/network (Chase's iPhone, full 5G, Dec 3). Switch to the other mode and reload, at most
+    // once every 10 minutes. The switch is remembered on that phone, so a phone that only works one way stays on it.
+    setTimeout(function(){
+      try{
+        if(window._ridesAsOf || navigator.onLine===false) return;
+        var _last=0; try{ _last=+localStorage.getItem('nda-fb-flip-at')||0; }catch(e){}
+        if(Date.now()-_last<600000) return;
+        var _cur=(window._fbTransport==='websocket')?'ws':'lp';
+        var _next=(_cur==='ws')?'lp':'ws';
+        try{ localStorage.setItem('nda-fb-flip-at',String(Date.now())); localStorage.setItem('nda-fb-transport',_next); }catch(e){}
+        try{ _logCrash('transport-flip','No live data after 20s on '+window._fbTransport+'; switching to '+(_next==='ws'?'websocket':'long-polling')); }catch(e){}
+        location.reload();
+      }catch(e){}
+    }, 20000);
     try{ _ensureStorageHeadroom(); }catch(_e){}
     // Sign in anonymously so the database can require an authenticated client
     // (lets us lock the security rules to "auth != null" instead of fully public).
@@ -3759,6 +3777,44 @@ function _cacheStripImages(obj){
     }));
   }catch(e){ return null; }
 }
+// v1441: the saved copy lives in IndexedDB (hundreds of MB of room), not localStorage (~5M characters, and Kat's iPhone refused writes at 2.9M).
+// It was the biggest thing in localStorage (2.07M on her phone), and a full localStorage made Firebase sign-in fall back to a no-storage mode.
+// localStorage is only used as the fallback when IndexedDB is unavailable (private browsing, errors).
+function _idbCacheOpen(){
+  return new Promise(function(res,rej){
+    try{
+      var rq=indexedDB.open('nda-cache-db',1);
+      rq.onupgradeneeded=function(){ try{ rq.result.createObjectStore('kv'); }catch(e){} };
+      rq.onsuccess=function(){ res(rq.result); };
+      rq.onerror=function(){ rej(rq.error||new Error('idb open failed')); };
+      rq.onblocked=function(){ rej(new Error('idb blocked')); };
+    }catch(e){ rej(e); }
+  });
+}
+function _idbCacheOp(mode, fn){
+  return _idbCacheOpen().then(function(db){
+    return new Promise(function(res,rej){
+      try{
+        var tx=db.transaction('kv',mode), st=tx.objectStore('kv'), out=fn(st);
+        tx.oncomplete=function(){ try{db.close();}catch(e){} res(out&&out.result); };
+        tx.onerror=tx.onabort=function(){ try{db.close();}catch(e){} rej(tx.error||new Error('idb tx failed')); };
+      }catch(e){ try{db.close();}catch(_e){} rej(e); }
+    });
+  });
+}
+function _idbCachePut(k,v){ return _idbCacheOp('readwrite', function(st){ return st.put(v,k); }); }
+function _idbCacheGet(k){ return _idbCacheOp('readonly', function(st){ return st.get(k); }); }
+// Async read used by the no-signal fallback: IndexedDB first (3 s cap), then the old localStorage copy.
+async function _cacheSnapshotReadAny(forFallback){
+  try{
+    var json = await Promise.race([ _idbCacheGet(_NDA_CACHE_KEY), new Promise(function(r){ setTimeout(function(){ r(null); },3000); }) ]);
+    if(json){
+      var snap = JSON.parse(json);
+      if(snap && snap.data && snap.v===_appBuildTag()) return snap;
+    }
+  }catch(e){}
+  return _cacheSnapshotRead(forFallback);
+}
 function _cacheSnapshotWrite(){
   // BUG FIXED (v1221): only the debounced writer checked this. After a timed-out cold load the startup
   // code called THIS writer directly - having just set _dataFresh - so every timed-out open overwrote a
@@ -3778,6 +3834,18 @@ function _cacheSnapshotWrite(){
     if(!slim) return;
     var json = JSON.stringify({ v:_appBuildTag(), savedAt:nowET().toISOString(), data:slim });
     if(json.length > 4600000) return;     // still too big after stripping images: skip this cycle
+    // v1441: IndexedDB first. On success drop the localStorage copy to free its space; on failure fall through to the old localStorage path.
+    try{
+      _idbCachePut(_NDA_CACHE_KEY, json).then(function(){
+        try{ localStorage.removeItem(_NDA_CACHE_KEY); }catch(e){}
+      }).catch(function(){ try{ _cacheSnapshotWriteLS(json); }catch(e){} });
+      return;
+    }catch(e){}
+    _cacheSnapshotWriteLS(json);
+  }catch(e){ /* quota / serialization: never crash boot over the cache */ }
+}
+function _cacheSnapshotWriteLS(json){
+  try{
     // v1258: that cap alone allowed the snapshot to take ~92% of a ~5M-character quota while storageSet()
     // mirrors every key it writes with no budget at all - together they could leave nothing for Firebase's own
     // sign-in keys, producing auth/unsupported-persistence-type. The snapshot may now only use what fits
@@ -3974,6 +4042,7 @@ function _cacheRerenderAfterRefresh(){
 // miss: the danger is someone making changes on a screen that is quietly out of date.
 function _showStaleDataBanner(){
   if(document.getElementById('nda-stale-banner')) return;
+  try{ var _ob=document.getElementById('nda-offline-bar'); if(_ob) _ob.remove(); }catch(e){}   // v1439: never show both banners at once
   var b=document.createElement('div');
   b.id='nda-stale-banner';
   // v1258: was position:fixed;top:0;z-index:20000 - painted ON TOP of the header, so the hamburger
@@ -4320,7 +4389,7 @@ async function initApp() {
       // would open to NO rides - no pickup address, no client phone. It's shown under the red "couldn't load
       // the latest" banner and changes stay paused (v1196) until live data arrives, which replaces it.
       try{
-        var _fbSnap = _cacheSnapshotRead(true);
+        var _fbSnap = await _cacheSnapshotReadAny(true);
         if(_fbSnap && _fbSnap.data){
           _cacheHydrateGlobals(_fbSnap.data);
           window._ridesAsOf = Date.parse(_fbSnap.savedAt) || null;
