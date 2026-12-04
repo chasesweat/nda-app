@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191446">
+<meta name="version" content="202608191448">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -3265,6 +3265,7 @@ function _itemKey(it){
   if(it==null) return null;
   if(typeof it!=='object') return String(it);           // string/number arrays (e.g. archived names)
   if(it.id!=null) return 'id:'+it.id;
+  if(it._quoteId) return 'q:'+it._quoteId;            // v1448: a saved quote is the same quote however its contents changed (it used to be keyed by its whole text, so every edit looked like a new quote and the merge below re-added the old copy)
   if(it.fwUID) return 'fw:'+it.fwUID;
   // Last resort for shapes with no identifier of their own (hiddenClients is {owner,name,ts}).
   // Deliberately excludes nothing - two genuinely identical entries collapsing to one is the
@@ -3600,6 +3601,7 @@ function setupRealtimeListeners(){
       savedQuotes = [];
     }
     try{ _fixSavedRoundTripTraffic(); }catch(e){}
+    try{ _dedupeSameIdQuotes(); }catch(e){}
     try{ _dedupePartialQuotes(); }catch(e){}
     try{ if(typeof renderSavedQuotes==='function' && document.getElementById('saved-quotes-wrap')) renderSavedQuotes(); }catch(e){}
   });
@@ -5919,6 +5921,23 @@ async function _saveRidesInner(){
 // under $50, it was never sent, another saved quote for the same client exists that is at least twice the price (and at least $60), the two
 // were saved within 2 hours of each other, and their dates agree (or one has no date). Each removed quote is kept in this phone's
 // 'nda-removed-partial-quotes' list and the toast says how many went.
+// v1448: a short quote number people can read out ("Q-4F7K2A"), made from the quote's own id, so it never changes and no two quotes share one.
+function _quoteNo(q){
+  try{ var m=/^q_(\d+)_(\d+)$/.exec((q&&q._quoteId)||''); if(!m) return ''; return 'Q-'+parseInt(m[1],10).toString(36).toUpperCase().slice(-6); }catch(e){ return ''; }
+}
+// v1448: earlier builds could leave two copies of ONE quote (same _quoteId, different wording of the same quote). Keep the first (the newest: the
+// merge puts this phone's version ahead of the older server copy) and keep the removed copies on this phone (nda-removed-dupe-quotes, last 20).
+function _dedupeSameIdQuotes(){
+  var list=savedQuotes||[]; if(list.length<2) return 0;
+  var seen={}, gone=[];
+  list.forEach(function(q){ if(!q||!q._quoteId) return; if(seen[q._quoteId]) gone.push(q); else seen[q._quoteId]=1; });
+  if(!gone.length) return 0;
+  try{ var keep=JSON.parse(localStorage.getItem('nda-removed-dupe-quotes')||'[]'); gone.forEach(function(q){ keep.push({removedAt:_syncNow(), quote:q}); }); localStorage.setItem('nda-removed-dupe-quotes', JSON.stringify(keep.slice(-20))); }catch(e){}
+  savedQuotes=list.filter(function(q){ return gone.indexOf(q)<0; });
+  try{ saveSavedQuotes(); }catch(e){}
+  try{ showToast(gone.length+(gone.length>1?' duplicate copies':' duplicate copy')+' of saved quotes removed'); }catch(e){}
+  return gone.length;
+}
 function _dedupePartialQuotes(){
   var list=savedQuotes||[]; if(list.length<2) return 0;
   var gone=[];
@@ -9380,7 +9399,6 @@ async function _autoSaveSentQuote(client, date, opts){
       var ex=null;
       if(window._editingQuoteId) ex=savedQuotes.find(function(q){ return q && q._quoteId===window._editingQuoteId; })||null;     // v1385
       if(!ex && _rid2) ex=savedQuotes.find(function(q){ return q && q.fromRequestId===_rid2; })||null;
-      if(!ex) ex=savedQuotes.find(function(q){ return q && (q.client||'').trim().toLowerCase()===qc && q.date===qd; })||null;
       if(ex){ var fresh=_gatherQuoteRide(); if(_rid2) fresh.fromRequestId=_rid2; Object.assign(ex, fresh); ex.sentAt=_syncNow(); window._editingQuoteId=ex._quoteId; }
       else { var q=_gatherQuoteRide(); if(_rid2) q.fromRequestId=_rid2; q._quoteId='q_'+Date.now()+'_'+Math.floor(Math.random()*1000); q.savedAt=_syncNow(); q.sentAt=_syncNow(); _quoteReplaceOnSave(q); savedQuotes.push(q); window._editingQuoteId=q._quoteId; }
       try{ _draftClear('page-quote'); }catch(e){}
@@ -9633,7 +9651,14 @@ function _qSaveStatus(msg, ok){
   el.textContent=msg||''; el.style.color = ok ? '#15803d' : 'var(--mid)';
 }
 // Returns {ok:true} once saved, or {ok:false, reason} (plain words) when it can't be yet. `manual` = the Save quote button.
+// v1448: one auto-save at a time. Two overlapping saves (a slow connection, typing while the last one was still going) used to race each other.
 async function _quoteAutoSave(manual){
+  while(window._qSaveBusy) await new Promise(function(r){ setTimeout(r,150); });
+  window._qSaveBusy=true;
+  try{ return await _quoteAutoSaveInner(manual); }
+  finally{ window._qSaveBusy=false; }
+}
+async function _quoteAutoSaveInner(manual){
   try{
     if(window._qBooked) return {ok:false, reason:'This quote was already booked.'};
     var pg=document.getElementById('page-quote'); if(!pg||!pg.classList.contains('active')) return {ok:false, reason:''};
@@ -9658,13 +9683,12 @@ async function _quoteAutoSave(manual){
     var list=savedQuotes||[], ex=null, qid=window._editingQuoteId;
     var _rid = window._prefillSourceRequestId || window._qSrcReqId || '';
     if(_rid){ window._qSrcReqId=_rid; fresh.fromRequestId=_rid; }
+    // v1448: a quote is linked to its own number (_quoteId) and only ever updates THAT quote. The old "same client and date" and "unfinished quote
+    // for this client" guesses are gone: they were guesses, and a wrong guess overwrote or duplicated another quote.
     if(qid) ex=list.find(function(x){ return x && x._quoteId===qid; })||null;
-    if(!ex && _rid) ex=list.find(function(x){ return x && x.fromRequestId===_rid; })||null;      // v1385: one booking request = one quote
-    if(!ex){ var qc=client.toLowerCase(); ex=list.find(function(x){ return x && (x.client||'').trim().toLowerCase()===qc && x.date===fresh.date; })||null; }
-    // v1393: the first auto-save can happen before a date is picked; when the date arrives, update that unfinished copy instead of adding a second one.
-    if(!ex){ var qc2=client.toLowerCase(), now2=_syncNow(); ex=list.find(function(x){ return x && !x.sentAt && !x.date && (x.client||'').trim().toLowerCase()===qc2 && (!x.savedAt || Math.abs(now2-(parseFloat(x.savedAt)||now2))<=3*3600*1000); })||null; }
+    if(!ex && !qid && _rid) ex=list.find(function(x){ return x && x.fromRequestId===_rid; })||null;      // v1385: one booking request = one quote
     if(ex){ var _keepSent=ex.sentAt, _keepSaved=ex.savedAt; Object.assign(ex,fresh); if(_keepSent) ex.sentAt=_keepSent; if(_keepSaved) ex.savedAt=_keepSaved; }
-    else { fresh._quoteId='q_'+Date.now()+'_'+Math.floor(Math.random()*1000); fresh.savedAt=_syncNow(); savedQuotes.push(fresh); ex=fresh; }
+    else { fresh._quoteId = qid || ('q_'+Date.now()+'_'+Math.floor(Math.random()*1000)); fresh.savedAt=_syncNow(); savedQuotes.push(fresh); ex=fresh; }   // a deleted quote that is still open keeps its own number
     window._editingQuoteId=ex._quoteId;
     var _saved = await saveSavedQuotes();
     try{ renderSavedQuotes(); }catch(e){}
@@ -10700,7 +10724,7 @@ function renderSavedQuotes(){
     html+='<div onclick="openSavedQuoteDetail(\''+qid+'\')" style="display:flex;align-items:center;gap:.6rem;padding:.75rem .85rem;border-bottom:1px solid var(--light);cursor:pointer;">'
       +'<div style="flex:1;min-width:0;">'
         +'<div style="font-weight:600;font-size:.92rem;color:var(--black);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+nm+(q.newClient?' <span style="font-size:.56rem;font-weight:700;letter-spacing:.4px;background:#f59e0b;color:#fff;border-radius:4px;padding:1px 5px;vertical-align:middle;">New</span>':'')+'</div>'
-        +'<div style="font-size:.72rem;color:var(--mid);">'+(q.date?fmtDateShort(q.date):'No date')+'</div>'
+        +'<div style="font-size:.72rem;color:var(--mid);">'+(q.date?fmtDateShort(q.date):'No date')+(_quoteNo(q)?' \u00b7 '+_quoteNo(q):'')+'</div>'
       +'</div>'
       +'<div style="flex-shrink:0;font-weight:700;font-size:.92rem;color:var(--gold);">$'+pr+'</div>'
       +'<span style="flex-shrink:0;color:var(--mid);font-size:.9rem;">\u203A</span>'
@@ -10829,7 +10853,7 @@ function openSavedQuoteDetail(qid){
   const q=(savedQuotes||[]).find(function(x){return x._quoteId===qid;}); if(!q) return;
   const row=(label,val)=> (val||val===0) ? '<div style="display:flex;justify-content:space-between;gap:1rem;padding:.32rem 0;border-bottom:1px solid var(--light);"><span style="color:var(--mid);font-size:.82rem;">'+label+'</span><span style="text-align:right;font-size:.85rem;color:var(--black);font-weight:600;max-width:62%;">'+escHtml(String(val))+'</span></div>' : '';
   const sent = q.sentAt ? ('\u2713 Sent to client '+_fmtNoteDate(new Date(q.sentAt).toISOString().slice(0,10))) : 'Not sent to the client yet';
-  const dt=(q.date?fmtDateShort(q.date):'No date')+(q.time?' \u00b7 '+fmtTime12(q.time):'');
+  const dt=(q.date?fmtDateShort(q.date):'No date')+(q.time?' \u00b7 '+fmtTime12(q.time):'')+(_quoteNo(q)?' \u00b7 Quote '+_quoteNo(q):'');
   // Reported directly, with a screenshot: an AP ROUND TRIP quote showed only the outbound leg -
   // Date, Type, From, To - with no sign anywhere that a return leg existed at all, even though
   // the saved quote already carries it (q.rtDateAP, read from the same q-rt-date input shared by
@@ -25109,6 +25133,15 @@ function feeSettledForRide(fp, r){
   if(lp&&r.date&&r.date<=lp) return true;
   return false;
 }
+// v1447: has the client OWNER actually received this ride's 15% fee? Only an explicit "received" (paidRides) or a fee covered by the old
+// pre-tracking "paid through" date counts. A fee the driver marked as sent (pending) does NOT, and neither does the 48-hour auto-settle
+// that feeSettledForRide uses to clear the dashboard. Used to decide when a fee becomes the owner's income.
+function _feeReceivedForRide(fp, r){
+  if(!fp || !r) return false;
+  if((fp.paidRides||[]).indexOf(r.id)>=0) return true;
+  var lp=fp.legacyPaidThrough||(!fp.paidRides&&fp.paid&&fp.paidAt?String(fp.paidAt).slice(0,10):null);
+  return !!(lp && r.date && r.date<=lp);
+}
 // Extracted from feeSettledForRide()'s own waiver logic above - a genuinely separate question
 // from "settled." A paid fee is a real expense that should still reduce a driver's actual
 // take-home total; a waived one never should, since the driver never actually owed it. Used
@@ -30626,7 +30659,7 @@ function calcNetTakeHomeForMonth(dName){
     const owner = _rideFeeOwner(r);
     if(owner===dName){
       const fp = feePayments[dName+':recv:'+r.driver]||{};
-      if(!_feeWaivedForRide(fp, r)) feesReceived += _rideFinderFee(r);
+      if(!_feeWaivedForRide(fp, r) && _feeReceivedForRide(fp, r)) feesReceived += _rideFinderFee(r);   // v1447: only once the owner marked it received
     }
   });
 
@@ -31790,6 +31823,7 @@ function renderIncome(){
         // Same fix as totalFinderFees just above, mirrored: a fee owed TO this driver can be
         // waived too, and must be excluded the same way.
         if(_feeWaivedForRide(fp, r)) return;
+        if(!_feeReceivedForRide(fp, r)) return;   // v1447: not income until the owner marks it received
         totalFeesReceived += _rideFinderFee(r);
       }
     });
