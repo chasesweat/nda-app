@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191448">
+<meta name="version" content="202608191449">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -9888,9 +9888,12 @@ async function _saveQuoteInner(){
   clearTimeout(window._qAutoTimer); window._qBooked=true;   // v1315: the ride is booked - automatic quote saving stays off until the form is cleared
   try{
     var _bookedQid = window._editingQuoteId;
-    if(_bookedQid){
-      var _bi = (savedQuotes||[]).findIndex(function(x){ return x && x._quoteId===_bookedQid; });
-      if(_bi>=0){ savedQuotes.splice(_bi,1); await saveSavedQuotes(); try{ renderSavedQuotes(); }catch(e){} }
+    var _bookedRid = window._prefillSourceRequestId || window._qSrcReqId || '';
+    if(_bookedQid || _bookedRid){
+      // v1449: take out EVERY saved copy of this quote (an older build could leave two with one number) and any quote made from the same booking request.
+      var _before=(savedQuotes||[]).length;
+      savedQuotes=(savedQuotes||[]).filter(function(x){ return !(x && ((_bookedQid && x._quoteId===_bookedQid) || (_bookedRid && x.fromRequestId===_bookedRid))); });
+      if(savedQuotes.length!==_before){ await saveSavedQuotes(); try{ renderSavedQuotes(); }catch(e){} }
       window._editingQuoteId = null;
     }
   }catch(e){ console.warn('clearing booked quote from Saved Quotes failed', e); }
@@ -10912,7 +10915,7 @@ async function textSavedQuote(qid){
 
 async function deleteSavedQuote(qid){
   const i=(savedQuotes||[]).findIndex(function(q){return q._quoteId===qid;}); if(i<0) return;
-  savedQuotes.splice(i,1);
+  savedQuotes=savedQuotes.filter(function(q){ return !(q && q._quoteId===qid); });   // v1449: every copy with this number (never touches a ride)
   try{ await saveSavedQuotes(); }catch(e){}
   renderSavedQuotes();
 }
@@ -10973,7 +10976,7 @@ async function scheduleSavedQuote(qid){
     showToast('\u26a0\ufe0f Could not schedule this ride \u2014 check your connection and try again', 'error');
     return;
   }
-  savedQuotes.splice(i,1);
+  savedQuotes=savedQuotes.filter(function(x){ return !(x && x._quoteId===qid); });   // v1449: every copy with this number, not just the first
   try{ await saveSavedQuotes(); }catch(e){ console.warn('saveSavedQuotes failed after a successful ride save', e); }
   if(ride.driver){ try{ _notifyCreatedRide(ride.driver, ride); await saveNotifs(); }catch(e){} }
   try{ await upsertClientFromRide(ride); }catch(e){}
