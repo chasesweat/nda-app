@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191449">
+<meta name="version" content="202608191450">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -3003,8 +3003,12 @@ async function initFirebase(){
     try{
       var _pref=''; try{ _pref=localStorage.getItem('nda-fb-transport')||''; }catch(_e){}
       var _I = fbDB.INTERNAL;
-      if(_pref==='ws' && _I && typeof _I.forceWebSockets==='function'){ _I.forceWebSockets(); window._fbTransport='websocket'; }
-      else if(_I && typeof _I.forceLongPolling==='function'){ _I.forceLongPolling(); window._fbTransport='long-polling'; }
+      // v1450: back to the normal websocket connection by default (what every phone really ran until v1440; "everyone on long-polling" went live
+      // on Dec 3 and the next day phones were reported slow and stuck on "Sending 1 change"). A phone is put on long-polling only if it was
+      // switched there on purpose (nda-fb-transport = 'lp', set by the 20-second automatic switch below when websockets get no data) or by hand.
+      if(_pref==='lp' && _I && typeof _I.forceLongPolling==='function'){ _I.forceLongPolling(); window._fbTransport='long-polling'; }
+      else if(_pref==='ws' && _I && typeof _I.forceWebSockets==='function'){ _I.forceWebSockets(); window._fbTransport='websocket'; }
+      else window._fbTransport='default (websocket)';
     }catch(_e){ window._fbTransport='default (force failed)'; }
     fbRef = (path) => fbDB.ref(path);
     // v1257: start watching connection state immediately. It used to start only inside
@@ -3019,7 +3023,7 @@ async function initFirebase(){
         if(window._ridesAsOf || navigator.onLine===false) return;
         var _last=0; try{ _last=+localStorage.getItem('nda-fb-flip-at')||0; }catch(e){}
         if(Date.now()-_last<600000) return;
-        var _cur=(window._fbTransport==='websocket')?'ws':'lp';
+        var _cur=(window._fbTransport==='long-polling')?'lp':'ws';
         var _next=(_cur==='ws')?'lp':'ws';
         try{ localStorage.setItem('nda-fb-flip-at',String(Date.now())); localStorage.setItem('nda-fb-transport',_next); }catch(e){}
         try{ _logCrash('transport-flip','No live data after 20s on '+window._fbTransport+'; switching to '+(_next==='ws'?'websocket':'long-polling')); }catch(e){}
