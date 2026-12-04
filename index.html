@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191441">
+<meta name="version" content="202608191443">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -22242,11 +22242,19 @@ async function submitRequestClient(){
   var db={}; try{ db=buildClientDB(null)||{}; }catch(e){}
   var c=db[nm.toLowerCase()];
   var owner=c&&c.name?getClientOwner(c.name):'';
-  var cPh=c?String(c.phone||'').replace(/\D/g,'').slice(-10):'';
-  var okPhone=!!(ph.length>=10 && cPh && ph===cPh);
-  var okAddr=false; if(ad && c){ var ak=_addrNormKey(ad); okAddr=[c.address,c.address2].some(function(a){ return a && _addrNormKey(a)===ak; }); }
+  // v1442: match ANY phone number / saved address the client has, not just the first.
+  var cPhs=c?(c.phones||[]).map(function(p){ return String((p&&p.number)||p||'').replace(/\D/g,'').slice(-10); }).concat([String(c.phone||'').replace(/\D/g,'').slice(-10)]).filter(Boolean):[];
+  var okPhone=!!(ph.length>=10 && cPhs.indexOf(ph)>=0);
+  var okAddr=false;
+  if(ad && c){
+    var ak=_addrNormKey(ad), _al=[c.address,c.address2];
+    try{ if(typeof getClientAddresses==='function'){ (getClientAddresses(c.name)||[]).forEach(function(x){ _al.push(x&&x.address||x); }); } }catch(e){}
+    okAddr=_al.some(function(a){ return a && typeof a==='string' && _addrNormKey(a)===ak; });
+  }
   if(!c || !owner || !(okPhone||okAddr)) return fail('No matching client found. Check the name and the phone number or address.');
-  if(_ownerGroup(owner).indexOf(me)>=0||(c.drivers||[]).includes(me)) return fail('That client is already yours.');
+  // v1442: "already yours" means YOU are the owner (or in the owner's office). It used to also trigger when you had merely driven one of their
+  // rides (c.drivers), which is why a client not on your list said "already yours".
+  if(_ownerGroup(owner).indexOf(me)>=0) return fail('That client is already yours.');
   var dup=Object.values(clientRequests||{}).find(function(r){ return r&&r.status==='pending'&&!r.type&&r.toDriver===me&&(r.clientName||'').toLowerCase()===c.name.toLowerCase(); });
   if(dup) return fail('You already have a pending request for this client.');
   var b=document.getElementById('req-client-back'); if(b) b.remove();
@@ -33114,7 +33122,10 @@ function renderClientAddressManager(key){
   var box=document.getElementById('ec-addresses'); if(!box) return;
   var list=[]; try{ list=getClientAddresses(key)||[]; }catch(e){}
   var h='<label style="font-size:.7rem;color:var(--mid);display:block;margin:.2rem 0 3px;">Other labeled addresses <span style="font-weight:400;">(Work, Daughter\u2019s house, etc.)</span></label>';
+  // v1442: the Home address box above already shows the home address, so a labeled entry with the SAME address is not listed twice.
+  var _homeNow=''; try{ _homeNow=_addrNormKey((document.getElementById('ec-address')||{}).value||''); }catch(e){}
   list.forEach(function(a,i){
+    if(_homeNow && _addrNormKey(a.address||'')===_homeNow) return;
     h+='<div style="display:flex;align-items:center;gap:.35rem;margin-bottom:.35rem;">'
       +'<input value="'+escAttr(a.label||'')+'" onchange="_ecRelabelAddr(\''+escAttr(key)+'\','+i+',this.value)" placeholder="Label" style="width:34%;padding:.32rem .4rem;border:1px solid #ddd;border-radius:6px;font-size:.76rem;font-weight:700;box-sizing:border-box;font-family:inherit;" />'
       +'<span style="flex:1;min-width:0;font-size:.76rem;color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+escHtml(a.address||'')+'</span>'
