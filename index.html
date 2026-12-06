@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191450">
+<meta name="version" content="202608191453">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -14192,6 +14192,42 @@ function buildClientVCard(ride){
                   (first||'Client')+'-contact.vcf',
                   {type:'text/vcard'});
 }
+// v1453: the other people on a ride's confirmation text (ride.extraPhones, entries like
+// "404-427-2299 (Palmer's Dad)") shown on the ride card with their own name + Save contact.
+function _extraPhoneEntries(ride){
+  var out=[], seen={};
+  ((ride&&ride.extraPhones)||'').split(/[,;]/).forEach(function(p){
+    p=(p||'').trim(); if(!p) return;
+    var phone=_extractPhone(p); if(!phone) return;
+    var d=_phoneDigits(phone); if(!d||seen[d]) return; seen[d]=1;
+    var label=p.replace(phone,'').replace(/[()]/g,'').trim().replace(/^[\-\u2013\u2014:,]+|[\-\u2013\u2014:,]+$/g,'').trim();
+    out.push({phone:phone,label:label});
+  });
+  return out;
+}
+function buildExtraPhoneVCard(ride, idx){
+  var e=_extraPhoneEntries(ride)[idx]; if(!e) return null;
+  var base=(ride.client||'').trim();
+  var name=e.label || (base ? base+' \u2013 number '+(idx+2) : 'Contact');
+  var owner=_clientOwnerTag(ride);
+  var displayName=owner ? name+' ('+owner+')' : name;
+  var parts=name.split(' ');
+  var lines=[
+    'BEGIN:VCARD','VERSION:3.0',
+    'FN:'+displayName,
+    'N:'+parts.slice(1).join(' ')+';'+(parts[0]||'')+';;;',
+    'TEL;TYPE=CELL:'+_phoneDigits(e.phone),
+    'END:VCARD'
+  ].join('\r\n');
+  return new File([new Blob([lines],{type:'text/vcard'})], (parts[0]||'Contact')+'-contact.vcf', {type:'text/vcard'});
+}
+function saveExtraContactCard(id, idx){
+  var r=_rideById(id); if(!r) return;
+  var vcf=buildExtraPhoneVCard(r, idx); if(!vcf){ showToast('Could not save contact','error'); return; }
+  var e=_extraPhoneEntries(r)[idx];
+  if(_downloadVCardFile(vcf)) showToast('\uD83D\uDCC7 '+(e.label||'Contact')+' saved');
+  else showToast('Could not save contact','error');
+}
 // Lets the assigned driver save the client as a phone contact — driver-only by design,
 // double-checked here even though the button itself is also gated, since this writes
 // out to the driver's own device and shouldn't be reachable by anyone else.
@@ -15113,10 +15149,21 @@ function renderRideView(r){
     ${canSeeContact && r.phone ? `<div class="detail-row" style="grid-column:1/-1;">
       <div style="display:flex;align-items:center;gap:.75rem;">
         <i class="ti ti-phone" style="font-size:18px;color:var(--mid);" aria-hidden="true"></i>
-        <a href="tel:${r.phone}" style="font-size:.92rem;color:#4285f4;font-weight:600;">${r.phone}</a>
+        <div style="min-width:0;">${(r.client && _extraPhoneEntries(r).length) ? '<div style="font-size:.74rem;color:var(--mid);font-weight:600;">'+escHtml(r.client)+'</div>' : ''}<a href="tel:${r.phone}" style="font-size:.92rem;color:#4285f4;font-weight:600;">${r.phone}</a></div>
         ${r.client ? `<button onclick="event.stopPropagation();saveClientContactCard('${r.id}')" style="margin-left:auto;font-size:.72rem;font-weight:700;color:var(--accent);background:none;border:1.5px solid var(--accent);border-radius:20px;padding:.25rem .65rem;cursor:pointer;font-family:inherit;white-space:nowrap;">\uD83D\uDCC7 Save contact</button>` : ''}
       </div>
     </div>` : ''}
+
+    ${canSeeContact ? _extraPhoneEntries(r).map(function(e,i){ return `<div class="detail-row" style="grid-column:1/-1;">
+      <div style="display:flex;align-items:center;gap:.75rem;">
+        <i class="ti ti-phone" style="font-size:18px;color:var(--mid);" aria-hidden="true"></i>
+        <div style="min-width:0;">
+          <div style="font-size:.74rem;color:var(--mid);font-weight:600;">${escHtml(e.label||'On the confirmation text')}</div>
+          <a href="tel:${escHtml(e.phone)}" style="font-size:.92rem;color:#4285f4;font-weight:600;">${escHtml(e.phone)}</a>
+        </div>
+        <button onclick="event.stopPropagation();saveExtraContactCard('${r.id}',${i})" style="margin-left:auto;font-size:.72rem;font-weight:700;color:var(--accent);background:none;border:1.5px solid var(--accent);border-radius:20px;padding:.25rem .65rem;cursor:pointer;font-family:inherit;white-space:nowrap;">\uD83D\uDCC7 Save contact</button>
+      </div>
+    </div>`; }).join('') : ''}
 
     ${address ? `<div class="detail-row" style="grid-column:1/-1;">
       <div style="display:flex;align-items:flex-start;gap:.75rem;">
@@ -24579,7 +24626,15 @@ function refreshDash(){
   // rides, which read as if it needed attention now. Anything further out belongs on the
   // Calendar, not the daily-glance dashboard.
   const weekAheadStr=toDateStr(addDays(now,7));
-  let upcoming=rides.filter(r=>r.date>=todayStr && r.date<=weekAheadStr && r.status!=='cancelled' && r.status!=='paid' && isMyDrivingRide(r));
+  // v1451: a ride from yesterday that is still going (started and not stopped, or its time was within the last 12 hours) stays here until it is
+  // completed. It used to drop off at midnight (date < today) and land in "Rides to wrap up", where an admin saw no list, so a ride in progress
+  // at 12:10 AM could not be completed or marked paid from the dashboard.
+  const _ydayStr=toDateStr(addDays(now,-1));
+  const _stillGoing=function(r){
+    if(!r || r.date!==_ydayStr || r.status==='completed' || r.status==='paid' || r.status==='cancelled' || r.awaitingInvoice || r.rideStoppedAt) return false;
+    try{ return !!r.rideStartedAt || _hoursUntilRide(r)>=-12; }catch(e){ return !!r.rideStartedAt; }
+  };
+  let upcoming=rides.filter(r=>((r.date>=todayStr && r.date<=weekAheadStr) || _stillGoing(r)) && r.status!=='cancelled' && r.status!=='paid' && isMyDrivingRide(r));
   upcoming=upcoming.sort(_cmpRideWhen).slice(0,10);
   const _upd=document.getElementById('upcoming-list'); if(_upd) _upd.innerHTML=upcoming.length?upcoming.map((r,idx)=>{
     const c=rideColor(r);
@@ -24587,21 +24642,17 @@ function refreshDash(){
     // Section header whenever the list crosses from today into the rest of the week —
     // so "what's on my plate today" doesn't require reading every date in a mixed list.
     const _isToday=r.date===todayStr;
-    const _prevIsToday=idx>0?upcoming[idx-1].date===todayStr:null;
+    const _secOf=function(x){ return x.date<todayStr?0:(x.date===todayStr?1:2); };   // 0 = still in progress from yesterday, 1 = today, 2 = later
+    const _sec=_secOf(r), _prevSec=idx>0?_secOf(upcoming[idx-1]):-1;
+    const _secLabel=_sec===0?'Still in progress':(_sec===1?'Today':'Coming up');
     let _header='';
     if(idx===0){
-      // First label in the list — nothing above it to separate from, so no divider line,
-      // just centered and legible.
-      _header=_isToday
-        ? '<div style="font-size:.76rem;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;text-align:center;color:var(--gold);margin:.2rem 0 .6rem;">Today</div>'
-        : '<div style="font-size:.76rem;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;text-align:center;color:var(--mid);margin:.2rem 0 .6rem;">Coming up</div>';
-    } else if(_prevIsToday && !_isToday){
-      // THE actual delineation between today's rides and everything after — a full-width
-      // rule above the label, more breathing room on both sides, and the label itself bumped
-      // up in size/weight/spacing so the break reads as a real section boundary, not just
-      // another line of small caps text.
+      // First label in the list — nothing above it to separate from, so no divider line, just centered and legible.
+      _header='<div style="font-size:.76rem;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;text-align:center;color:'+(_sec===2?'var(--mid)':'var(--gold)')+';margin:.2rem 0 .6rem;">'+_secLabel+'</div>';
+    } else if(_sec!==_prevSec){
+      // THE delineation between sections: a full-width rule above the label, with room on both sides.
       _header='<div style="text-align:center;margin:1.5rem 0 .75rem;padding-top:1.1rem;border-top:1.5px solid var(--light);">'
-        +'<span style="font-size:.8rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:var(--mid);">Coming up</span></div>';
+        +'<span style="font-size:.8rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:'+(_sec===2?'var(--mid)':'var(--gold)')+';">'+_secLabel+'</span></div>';
     }
     return _header+`<div style="display:flex;align-items:center;gap:1rem;padding:.75rem 1rem;border-radius:10px;margin-bottom:.5rem;background:${c}66;border:2px solid ${c};cursor:pointer;flex-wrap:wrap;" onclick="openRideModal(${r.id})">
       <div style="width:4px;height:40px;border-radius:2px;background:${c};flex-shrink:0;"></div>
@@ -24890,10 +24941,12 @@ function renderDashNeedsAttention(){
 
   var bodyHtml;
   if(isAdmin()){
-    // NO driver list on the dashboard (Chase, Oct 6: "i dont want a list of drivers on the dashboard").
+    // NO list of DRIVERS on the dashboard (Chase, Oct 6: "i dont want a list of drivers on the dashboard").
     // An admin sees the heading and the one button; tapping "Mark ALL N team rides paid" opens the driver
     // picker (markAllPastRidesPaidAdmin), and THAT is where each driver's name is tappable to see their rides.
-    bodyHtml = '';
+    // v1451: the admin's OWN unpaid rides are listed (as for any driver). The heading said "Rides to wrap up 1" with nothing under it, so a ride
+    // that had just gone past midnight could not be opened or marked paid from the dashboard.
+    bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
   } else {
     // Just your own rides - a flat list, same as always, no driver grouping or popup needed.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
@@ -24913,7 +24966,9 @@ function renderDashNeedsAttention(){
 // (markAllPastRidesPaidAdmin) - never from the dashboard itself. `list` is that driver's rides; `onAct`
 // closes the picker when someone starts working on a ride, because the ride modal and the payment prompts
 // sit below the picker's z-index and would otherwise open hidden behind it.
-function _wrapUpAct(){ var f=window._wrapUpOnAct; window._wrapUpOnAct=null; try{ if(f) f(); }catch(e){} }
+function _wrapUpAct(){ var f=window._wrapUpOnAct; window._wrapUpOnAct=null; try{ if(f) f(); }catch(e){}
+  // v1451: also close the ride-list popup itself. Tapping a ride only closed the driver picker behind it, so the ride opened underneath the list (z-index 16500).
+  try{ var _o=document.getElementById('driver-wrapup-overlay'); if(_o) _o.remove(); }catch(e){} }
 function _openDriverWrapUpModal(driverName, list, onAct){
   list = list || [];
   window._wrapUpOnAct = onAct || null;
