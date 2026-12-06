@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191453">
+<meta name="version" content="202608191454">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -12638,13 +12638,6 @@ function _ridePaidTag(r){
   }
   return '';
 }
-// v1369: true once a ride's scheduled time has passed. Past that point the driver's next action is finishing the ride, not starting it, so
-// "Ride Completed" replaces "Start Ride" (a client who texts first, or a ride that simply happened, no longer needs the arrival text).
-function _ridePastTime(r){
-  // v1423: no longer based on the clock. Start Ride stays until arrival has been handled (text sent, or marked arrived without a text);
-  // from then on the one action left is Ride Completed. A delayed flight no longer swaps Start Ride away at the scheduled time.
-  try{ return !!r && !r.rideStartedAt && r.status!=='paid' && !!r.arrivalSentAt; }catch(e){ return false; }
-}
 function _isRideWithinHoursSymmetric(r, hours){
   var h = _hoursUntilRide(r);
   if(h===Infinity) return false;
@@ -13044,9 +13037,7 @@ function renderMyCal(){
       // all to itself on cards with no button; Start Ride gets flex-basis:100%, so with the
       // parent's flex-wrap it always starts a fresh full-width row of its own, never sharing one.
       const startBtn = _canStartHere
-        ? (_ridePastTime(r)
-            ? `<button onclick="event.stopPropagation();_dashRideCompletedPrompt(${r.id})" style="flex-basis:100%;width:100%;margin-top:.5rem;min-height:44px;padding:.6rem .8rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;white-space:nowrap;">&#9989; Ride Completed</button>`
-            : `<button onclick="event.stopPropagation();openStartRide(${r.id})" style="flex-basis:100%;width:100%;margin-top:.5rem;min-height:44px;padding:.6rem .8rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;white-space:nowrap;">&#128663; Start Ride</button>`)
+        ? `<button onclick="event.stopPropagation();openStartRide(${r.id})" style="flex-basis:100%;width:100%;margin-top:.5rem;min-height:44px;padding:.6rem .8rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;white-space:nowrap;">&#128663; Start Ride</button>`
         : '';
       // "Add a button to send the confirmation early" - direct request. Previously there was no
       // way to send a ride's confirmation text before the automatic day-before reminder offered
@@ -20072,9 +20063,7 @@ function rideActionBarHtml(rid){
   }
   return '<div id="mt-bar" style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-bottom:.6rem;">'
     +'<div style="display:flex;gap:5px;flex-wrap:wrap;width:100%;">'
-    +(_ridePastTime(r)
-      ? '<button onclick="_dashRideCompletedPrompt('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">&#9989; Ride Completed</button>'
-      : (r.rideStartedAt ? '' : '<button onclick="openStartRide('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">&#128663; Start Ride</button>'))
+    +(r.rideStartedAt ? '' : '<button onclick="openStartRide('+rid+')" style="flex:1;min-height:44px;padding:.7rem .9rem;border-radius:8px;font-family:inherit;font-size:.88rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">&#128663; Start Ride</button>')
     +'</div></div>';
 }
 
@@ -24703,10 +24692,7 @@ function refreshDash(){
         } else if(_stopped){
           _btns.push('<button onclick="event.stopPropagation();_dashRideCompletedPrompt('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">\u2705 Ride Completed</button>');
         } else if(!r.rideStartedAt){
-          if(_ridePastTime(r)) _btns.push('<button onclick="event.stopPropagation();_dashRideCompletedPrompt('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">\u2705 Ride Completed</button>');
-          else{
-            _btns.push('<button onclick="event.stopPropagation();openStartRide('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">\ud83d\ude97 Start Ride</button>');
-          }
+          _btns.push('<button onclick="event.stopPropagation();openStartRide('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#7c3aed;color:#fff;">\ud83d\ude97 Start Ride</button>');
         } else if(r.type==='ROUND TRIP'){
           // Genuine round trips (not AP ROUND TRIP) get Pause/Resume instead of nothing once
           // started - a regular round trip has two real driving segments (out to the client,
@@ -24728,7 +24714,9 @@ function refreshDash(){
           // or a flight number set from earlier in its own lifecycle, which would otherwise
           // match a later condition below and push a second, duplicate button, or show Track/
           // Arrived on a ride that's already finished).
-        } else if(r.arrivalSentAt || (r.type==='AP RUN' && _started)){
+        } else if(r.arrivalSentAt && !_started){
+          // v1454: arrival text already handled and the ride not started: Start Ride (above) is the only button, no Track / Arrived.
+} else if(_started && (r.arrivalSentAt || r.type==='AP RUN')){
           // AP RUN never has an "arrival" to send a text about at all - it's the driver taking
           // the client TO the airport, no incoming flight to track. It was previously stuck
           // behind the same arrivalSentAt gate as AP PICK UP (which genuinely does track an
