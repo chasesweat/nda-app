@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191454">
+<meta name="version" content="202608191456">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -2969,6 +2969,20 @@ async function _draftMaybeOffer(containerId, clientFieldId){
   c.addEventListener('input', function(){ _draftSave(cid); if(cid==='page-quote') _qdSaveDebounced(); });
   c.addEventListener('change', function(){ _draftSave(cid); if(cid==='page-quote') _qdSaveDebounced(); });
 });
+// v1455: the draft is written 1.2 s after the last keystroke, so leaving the app right after typing (or after a field filled by a
+// button / address pick that fires no keystroke) lost it. Write it immediately whenever the page is hidden or closed.
+function _draftFlushNow(){
+  ['page-quote','quick-add-modal'].forEach(function(cid){
+    try{
+      clearTimeout(_draftDebounceTimers[cid]);
+      var data=_draftCapture(cid);
+      if(!_draftHasContent(data)) return;
+      localStorage.setItem(_draftKey(cid), JSON.stringify({ ts: Date.now(), fields: data }));
+    }catch(e){}
+  });
+}
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden') _draftFlushNow(); });
+window.addEventListener('pagehide', _draftFlushNow);
 
 // ═══════════════════════════════════════════
 // FIREBASE REALTIME DATABASE
@@ -6492,13 +6506,15 @@ function _applyBaseRatesFromSettings(){
     else BASE[v]=DEFAULT_RATES[v];
   });
 }
-// Re-read the shared settings and repaint anything showing vehicle prices (Quote page buttons + the live quote). Throttled to once a minute unless forced.
-var _lastPricingRefresh=0;
+// Re-read the shared settings and repaint anything showing vehicle prices (Quote page buttons + the live quote). Throttled (see below) unless forced.
+// v1456: once every 10 minutes (was 1), never two at once, and the app's own saved copy is kept if the read times out. The crash log showed this
+// re-read timing out 17 times (8 s each, mostly Kat's iPhone on the Quote and calendar pages); a slow read now costs one background request per 10 minutes.
+var _lastPricingRefresh=0, _pricingRefreshBusy=false;
 async function _refreshPricingLive(force){
   try{
-    if(!force && Date.now()-_lastPricingRefresh<60000) return;
+    if(!force && (_pricingRefreshBusy || Date.now()-_lastPricingRefresh<10*60000)) return;
     _lastPricingRefresh=Date.now();
-    if(!force) await loadGlobalSettings(); else _applyBaseRatesFromSettings();
+    if(!force){ _pricingRefreshBusy=true; try{ await loadGlobalSettings(); } finally { _pricingRefreshBusy=false; } } else _applyBaseRatesFromSettings();
     try{ refreshVehicleButtonLabels(); }catch(e){}
     try{ if(document.getElementById('page-quote') && document.getElementById('page-quote').classList.contains('active') && typeof calcQuote==='function') calcQuote(); }catch(e){}
   }catch(e){ console.warn('_refreshPricingLive', e); }
@@ -22491,6 +22507,7 @@ function recalcQa(){
     if(res.adjusted) note.textContent='Calculated total $'+calc.toFixed(2)+' — final price set to $'+total.toFixed(2)+'.';
     else if(!(veh==='Sprinter Van' && !tm.base && tm.apType)) note.textContent = 'Calculated from the breakdown above — type a different number to change the price.';
   }
+  try{ qaCheckLegs(); }catch(e){}   // v1455: programmatic fills (prefill, address autofill) tick the AP leg boxes too
 }
 
 // ── ONBOARDING / WELCOME SETUP ────────────────────────────────────────────
@@ -23787,6 +23804,7 @@ async function saveQuickAddAsQuote(){
   const _reenableBtns=()=>{
     if(saveBtn){ saveBtn.disabled=false; saveBtn.style.opacity='1'; }
     if(quoteBtn){ quoteBtn.disabled=false; quoteBtn.style.opacity='1'; }
+    try{ qaCheckLegs(); }catch(e){}   // v1455: an AP round trip with unticked legs keeps Schedule greyed
   };
   if(quoteBtn&&quoteBtn.disabled) return; // already submitting
   const client=document.getElementById('qa-client').value.trim();
@@ -23823,7 +23841,21 @@ async function saveQuickAddAsQuote(){
   showToast('\u2713 Saved as a quote for '+client);
   if(typeof renderSavedQuotes==='function') renderSavedQuotes();
 }
+// v1455: any error inside the save used to leave Schedule greyed and stuck with nothing on screen ("won't schedule"). Now it says what went
+// wrong, logs it, and gives the button back (respecting the AP round trip leg boxes).
 async function saveQuickAddRide(){
+  try{ return await _saveQuickAddRideInner(); }
+  catch(e){
+    console.error('saveQuickAddRide failed', e);
+    try{ _logCrash && _logCrash('quickadd-schedule-failed', String(e&&e.message||e), e&&e.stack); }catch(_e){}
+    var b=document.getElementById('qa-save-btn'); if(b){ b.disabled=false; b.style.opacity='1'; }
+    var qb=document.getElementById('qa-quote-btn'); if(qb){ qb.disabled=false; qb.style.opacity='1'; }
+    try{ qaCheckLegs(); }catch(_e){}
+    var er=document.getElementById('qa-error'); if(er){ er.textContent='Could not schedule: '+String(e&&e.message||e).slice(0,120)+' \u2014 your entries are still here, try again.'; window._qaLegHintText=''; }
+    try{ showToast('\u26a0\ufe0f Could not schedule \u2014 try again','error'); }catch(_e){}
+  }
+}
+async function _saveQuickAddRideInner(){
   const saveBtn=document.getElementById('qa-save-btn');
   const _reenableBtn=()=>{ if(saveBtn){ saveBtn.disabled=false; saveBtn.style.opacity='1'; } };
   if(saveBtn&&saveBtn.disabled) return;   // already submitting
@@ -40612,6 +40644,34 @@ function qaCheckLegs(skipAutoCheck){
   const runOk=document.getElementById('qa-leg-run')?.checked;
   const pickupOk=document.getElementById('qa-leg-pickup')?.checked;
   if(saveBtn){ saveBtn.disabled=!(runOk&&pickupOk); saveBtn.style.opacity=(runOk&&pickupOk)?'1':'0.45'; }
+  try{ _qaLegHint(!!(runOk&&pickupOk)); }catch(e){}
+}
+// v1455: a greyed-out Schedule gave no clue why (a disabled button swallows taps). Says what the AP round trip is still waiting on,
+// right above the buttons; cleared as soon as both legs are ready. Never overwrites a real error message.
+function _qaLegMissing(){
+  var first=qaRtFirstLegType(), out=[];
+  var v=function(id){ return ((document.getElementById(id)||{}).value||'').trim(); };
+  [['AP RUN','qa-leg-run'],['AP PICK UP','qa-leg-pickup']].forEach(function(x){
+    var cb=document.getElementById(x[1]); if(cb && cb.checked) return;
+    var nm=(x[0]==='AP RUN')?'AP Run':'AP Pickup', miss=[];
+    if(x[0]===first){
+      if(!v('qa-pickup')) miss.push('pickup address');
+      if(!v('qa-home')) miss.push('destination address');
+      if(!v('qa-date')) miss.push('date');
+    } else {
+      if(!v('qa-rt-date')) miss.push('return date');
+      if(!v('qa-rt-time')) miss.push('return time');
+    }
+    out.push(miss.length ? nm+' leg: add '+miss.join(', ') : nm+' leg: tick \u201c'+nm+' \u2014 ready\u201d');
+  });
+  return out;
+}
+function _qaLegHint(ok){
+  var el=document.getElementById('qa-error'); if(!el) return;
+  var prev=window._qaLegHintText||'';
+  if(ok){ if(prev && el.textContent===prev) el.textContent=''; window._qaLegHintText=''; return; }
+  var msg='Schedule is waiting on: '+_qaLegMissing().join('; ');
+  if(!el.textContent || el.textContent===prev){ el.textContent=msg; window._qaLegHintText=msg; }
 }
 
 function qaDriverChanged(){
