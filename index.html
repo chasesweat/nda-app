@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191456">
+<meta name="version" content="202608191457">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -3464,7 +3464,9 @@ function _renderOfflineBar(){
   var _pendTxt = _pend>0 ? ' <b>'+_pend+' change'+(_pend===1?'':'s')+' saved on this phone, waiting to send \u2014 keep the app open.</b>' : '';
   var html = offline
     ? ('\uD83D\uDCF6 <b>Offline</b> \u2014 '+(_haveSavedRides ? ('showing the rides saved on this phone as of '+(asOf||'your last connection')+'.') : 'there are no rides saved on this phone yet, so no rides or income can be shown until you\u2019re back online.')+' Changes will send when you\u2019re back online.'+_pendTxt)
-    : ('\u23F3 Sending '+_pend+' change'+(_pend===1?'':'s')+' saved on this phone\u2026');
+    : ('\u23F3 Sending '+_pend+' change'+(_pend===1?'':'s')+' saved on this phone\u2026'
+       +(window._dataFresh===false ? ' <b>Waiting for the latest rides to load first.</b>' : (window._outboxLastNote ? ' <b>'+window._outboxLastNote+'.</b>' : ''))
+       +' <button type="button" onclick="_outboxSendNow()" style="margin-left:.4rem;padding:.15rem .6rem;border-radius:999px;border:1px solid #fff;background:transparent;color:#fff;font-weight:700;font-size:.8rem;cursor:pointer;">Send now</button>');
   if(!bar){
     bar=document.createElement('div'); bar.id='nda-offline-bar';
     // v1258: same fix as the red banner - in flow, below the menu and modals, never over the header.
@@ -5503,35 +5505,64 @@ function _outboxMsg(client, m){
   return what;
 }
 // Re-apply everything still waiting, against the live rides. Safe to run any number of times.
+// v1457: ask the server which of these ride ids it really holds ({id:1}), or null when it could not be read in time.
+async function _outboxServerIds(){
+  try{
+    var sn=await Promise.race([ fbRef('nda/kat/rides').once('value'), new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('timeout')); }, 10000); }) ]);
+    var v=sn.val(), out={}; if(!v) return out;
+    (Array.isArray(v)?v:Object.values(v)).forEach(function(r){ if(r && r.id!=null) out[r.id]=1; });
+    return out;
+  }catch(e){ return null; }
+}
 async function _outboxReplay(){
-  if(window._outboxBusy) return;
+  // v1457: a replay that never finished used to block every later one for the whole session. A run older than a minute no longer counts.
+  if(window._outboxBusy && (Date.now()-(+window._outboxBusy||0))<60000) return;
   var list=_outboxList(); if(!list.length) return;
   if(window._fbConnected===false || !Array.isArray(rides) || (window._dataFresh===false)) return;
-  window._outboxBusy=true;
+  window._outboxBusy=Date.now();
   try{
-    var msgs=[], handled=[];
+    var msgs=[], handled=[], created=[];            // created: {entry, id} for rides this replay put back on the list
     list.forEach(function(e){
       var i=rides.findIndex(function(r){ return r && r.id===e.id; });
       var mine=e.mine;
       if(i<0){
-        if(e.isNew){ rides.push(JSON.parse(JSON.stringify(mine))); msgs.push('“'+(mine.client||'ride')+'” added'); }
+        if(e.isNew){ rides.push(JSON.parse(JSON.stringify(mine))); msgs.push('\u201C'+(mine.client||'ride')+'\u201D added'); created.push({entry:e.id, id:mine.id}); }
         handled.push(e.id); return;                       // an edit to a ride that is gone: nothing to apply
       }
       var live=rides[i];
       if(e.isNew && !(live.client===mine.client && live.date===mine.date && live.time===mine.time)){
         var nid=Math.max.apply(null, rides.map(function(r){ return (r&&+r.id)||0; }).concat([+nextId||0]))+1;
         var cp=JSON.parse(JSON.stringify(mine)); cp.id=nid; rides.push(cp); try{ nextId=nid+1; }catch(_e){}
-        msgs.push('“'+(mine.client||'ride')+'” added'); handled.push(e.id); return;
+        msgs.push('\u201C'+(mine.client||'ride')+'\u201D added'); handled.push(e.id); created.push({entry:e.id, id:nid}); return;
       }
+      if(e.isNew) created.push({entry:e.id, id:live.id});
       var m=_mergeRideEdit(live, e.base, mine, e.editedAt, e.by);
       if(m.applied.length||m.kept.length){ rides[i]=m.ride; msgs.push(_outboxMsg(mine.client, m)); }
       handled.push(e.id);
     });
-    var ok=await saveRides();
+    var _tmo=function(){ return new Promise(function(r){ setTimeout(function(){ r(false); }, 30000); }); };
+    var ok=await Promise.race([ saveRides(), _tmo() ]);
+    // v1457: "saved" is not the same as "the server has it". When this phone already believed a new ride was on the server
+    // (its stored copy lists it), saveRides() sees nothing to send, says OK, and the entry used to be cleared with the ride never uploaded.
+    // Every new ride is now looked up on the server before its entry is cleared; one that is missing is written again.
+    var keep={};
+    if(ok && created.length && typeof fbDB!=='undefined' && fbDB && typeof fbRef==='function'){
+      for(var pass=0; pass<2; pass++){
+        var have=await _outboxServerIds();
+        if(have===null){ created.forEach(function(c){ keep[c.entry]=1; }); break; }
+        var missing=created.filter(function(c){ return !have[c.id]; });
+        if(!missing.length){ keep={}; break; }
+        if(pass===1){ missing.forEach(function(c){ keep[c.entry]=1; }); break; }
+        var gone={}; missing.forEach(function(c){ gone[c.id]=1; });
+        _ridesBaseline=_ridesBaseline.filter(function(bs){ try{ var o=JSON.parse(bs); return !(o && gone[o.id]); }catch(_e){ return true; } });   // forces the whole-list write that carries them
+        try{ await Promise.race([ saveRides(), _tmo() ]); }catch(_e){}
+      }
+    }
     if(ok){
-      _outboxClear(handled);
+      _outboxClear(handled.filter(function(id){ return !keep[id]; }));
       try{ renderCal(); refreshDash(); }catch(e){}
-      if(msgs.length) try{ showToast('✓ Back online — '+msgs.join('; ')); }catch(e){}
+      if(Object.keys(keep).length){ try{ window._outboxLastNote='A new ride still isn\u2019t on the server'; }catch(_e){} }
+      else if(msgs.length) try{ showToast('\u2713 Back online \u2014 '+msgs.join('; ')); }catch(e){}
     }
   }catch(e){ console.warn('outbox replay failed', e); }
   finally{ window._outboxBusy=false; }
@@ -5540,7 +5571,29 @@ function _outboxReplayAll(){ _outboxReplay(); _gobReplay(); }
 function _outboxReplaySoon(){
   [2500, 8000, 20000].forEach(function(ms){ setTimeout(function(){ _outboxReplayAll(); }, ms); });
 }
-setInterval(function(){ try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} }, 60000);
+// v1457: the "Send now" button on the bar. Frees a replay that has been stuck for more than 15 s, re-asks for the latest rides when that is what is holding it back, then sends.
+function _outboxSendNow(){
+  try{
+    window._outboxLastNote='';
+    if(window._outboxBusy && (Date.now()-(+window._outboxBusy||0))>15000) window._outboxBusy=false;
+    if(window._gobBusy && (Date.now()-(+window._gobBusy||0))>15000) window._gobBusy=false;
+    if(window._dataFresh===false && typeof _retryRidesLoad==='function'){ try{ _retryRidesLoad(); }catch(e){} }
+    try{ showToast('Sending\u2026'); }catch(e){}
+    _outboxReplaySoon();
+  }catch(e){}
+}
+// v1457: a change that has waited more than 30 minutes is written to the crash log once, with the reason, so a stuck phone can be diagnosed.
+function _outboxStuckLog(){
+  try{
+    var seen=window._outboxStuckSeen=window._outboxStuckSeen||{};
+    _outboxList().forEach(function(e){
+      if(seen[e.id] || _syncNow()-(e.at||e.editedAt||0)<30*60000) return;
+      seen[e.id]=1;
+      _logCrash('outbox-stuck', 'A change for "'+((e.mine&&e.mine.client)||'ride')+'" '+((e.mine&&e.mine.date)||'')+' has waited '+Math.round((_syncNow()-(e.at||0))/60000)+' min - connected='+window._fbConnected+', dataFresh='+window._dataFresh+', dataLoadFailed='+!!window._dataLoadFailed+', replayRunning='+!!window._outboxBusy+', new='+!!e.isNew);
+    });
+  }catch(e){}
+}
+setInterval(function(){ try{ _outboxStuckLog(); }catch(e){} try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} }, 60000);
 // Push on the way out and on the way back: switching away from the app, or the connection returning, sends whatever waits.
 document.addEventListener('visibilitychange', function(){ try{ if(document.visibilityState==='hidden' && _outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} });
 window.addEventListener('pagehide', function(){ try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} });
@@ -5641,10 +5694,10 @@ function _gMerge(srv, base, mine, path, conf){
   return srv;                 // both changed the same value: the one already on the server stays
 }
 async function _gobReplay(){
-  if(window._gobBusy) return;
+  if(window._gobBusy && (Date.now()-(+window._gobBusy||0))<60000) return;   // v1457: a run stuck for a minute no longer blocks the next
   var list=_gobList(); if(!list.length) return;
   if(window._fbConnected===false || typeof fbRef!=='function' || !fbDB) return;
-  window._gobBusy=true;
+  window._gobBusy=Date.now();
   try{
     await ensureFbAuth();
     var done=[], notes=[], merged=0;
@@ -5831,7 +5884,7 @@ async function _saveRidesInner(){
       var _wlConflicts = [];
       let _pushOk = !_hasPushCopy;
       try{
-        const _srvSnap = await fbRef('nda/kat/rides').once('value');
+        const _srvSnap = await Promise.race([ fbRef('nda/kat/rides').once('value'), new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('server read timed out')); }, 10000); }) ]);   // v1457: a read that never answered froze every save behind it
         const _srvVal = _srvSnap.val();
         if(!_srvVal && _hasPushCopy){
           _toWrite = arr.filter(function(r){ return !(r && r._fromPush); });
@@ -9555,6 +9608,7 @@ async function _saveBookingWithRetry(made){
         var xi=rides.indexOf(x); if(xi>-1) rides.splice(xi,1);
         try{ window._pendingUnsavedRideIds && window._pendingUnsavedRideIds.delete(x.id); }catch(e){}
         try{ if(x.driver) _clearUnreadAssignedNotif(x.driver, x.id); }catch(e){}
+        try{ _outboxClear([x.id]); }catch(e){}   // v1457: Cancel means nothing was booked, so the phone must not send it later either
       });
       showToast('Not saved \u2014 nothing was booked. Your entries are still on the form.','error');
       return false;
