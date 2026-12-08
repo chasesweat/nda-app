@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191480">
+<meta name="version" content="202608191481">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -6605,8 +6605,9 @@ function _buildArchiveClientIndex(list){
   var idx = {};
   (list||[]).forEach(function(r){
     if(!r || !r.client || r.status==='placeholder') return;
-    var key = String(r.client).trim().toLowerCase(); if(!key) return;
-    var e = idx[key] || (idx[key] = { n:String(r.client).trim(), ph:[], em:[], ad:'', first:'', last:'', dr:[], by:{} });
+    var _cn = _cleanClientLabel(r.client) || String(r.client).trim();   // v1481: ride-type labels from the FamilyWall import do not make separate clients
+    var key = _cn.toLowerCase(); if(!key) return;
+    var e = idx[key] || (idx[key] = { n:_cn, ph:[], em:[], ad:'', first:'', last:'', dr:[], by:{} });
     if(r.driver && e.dr.indexOf(r.driver)<0 && e.dr.length<12) e.dr.push(r.driver);
     if(r.phone && e.ph.indexOf(r.phone)<0 && e.ph.length<4) e.ph.push(r.phone);
     if(r.email && e.em.indexOf(r.email)<0 && e.em.length<3) e.em.push(r.email);
@@ -38366,9 +38367,47 @@ async function saveImportedClients(){ await storageSet('kat:importedClients', im
 function _cleanClientLabel(name){
   var n=String(name||'').trim();
   if(!n) return n;
+  var orig=n;
   n=n.replace(/[\s\u00b7,|/-]*\b\d+\s*of\s*\d+\s*$/i,'').trim();   // trailing "1 of 2"
+  // v1481 (FamilyWall migration): a ride type typed in front of the name: "A/p-run Pam Day", "Ap run Liz", "AP RUN - Paul Smith",
+  // "AP PICKUP-Kathleen", "A/p-pick-up Jeff", "Airport run Prachi", "AP PICK UPBLACK CAR OR XL Melissa". Needs the type WORD (run / pick up /
+  // drop off / round trip) after AP or Airport, so a real name starting with "Ap" is left alone.
+  n=n.replace(/^(?:a\s*\/?\s*p|airport)[\s\/.-]*(?:pick[\s-]*up|drop[\s-]*off|round[\s-]*trip|run)(?=[\s.:\u2013\u2014-]|black\s*car|$)[\s.:\u2013\u2014-]*/i,'').trim();
+  n=n.replace(/^(?:black\s*car|suv|sedan)\s*or\s+(?=\d*xl\b|xxl\b)/i,'').trim();   // "black car or XL ..." left over from a vehicle note
   n=n.replace(/^(?:\d*xl|xxl)\b[\s.:-]+/i,'').trim();             // leading "2XL"/"XL"/"XXL"
+  n=n.replace(/\s{2,}/g,' ');
+  if(!/[a-z]/i.test(n) || n.length<2) return orig;                 // never turn a name into nothing
+  if(/^(?:from|to|go|at|in|near|by|via)\b/i.test(n) && n!==orig && /^(?:a\s*\/?\s*p|airport)/i.test(orig)) return orig;   // "Airport run from Hiram": a route note, not a name, leave it for the driver to fix by hand
   return n;
+}
+// v1481: the Clean up pop-up. Lists every name it would change as "old -> new" with a tick box (all ticked); resolves to the {old:new} map of the
+// ticked ones, or null when cancelled / nothing ticked.
+function _askCleanupNames(changes){
+  return new Promise(function(resolve){
+    var keys=Object.keys(changes);
+    var ov=document.createElement('div'); ov.id='cleanup-names-overlay';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:15000;display:flex;align-items:center;justify-content:center;padding:1.2rem;';
+    var rows=keys.map(function(k,i){
+      return '<label style="display:flex;align-items:flex-start;gap:.6rem;padding:.5rem 0;border-bottom:1px solid var(--light);cursor:pointer;">'
+        +'<input type="checkbox" class="cn-chk" data-i="'+i+'" checked style="width:18px;height:18px;flex-shrink:0;margin-top:2px;">'
+        +'<span style="flex:1;min-width:0;"><span style="display:block;font-size:.8rem;color:#64748b;text-decoration:line-through;word-break:break-word;">'+escHtml(k)+'</span>'
+        +'<span style="display:block;font-weight:700;font-size:.9rem;color:#0f172a;word-break:break-word;">'+escHtml(changes[k])+'</span></span></label>';
+    }).join('');
+    ov.innerHTML='<div style="background:#fff;border-radius:16px;max-width:420px;width:100%;max-height:85vh;display:flex;flex-direction:column;padding:1.2rem;box-shadow:0 24px 60px rgba(0,0,0,.35);">'
+      +'<div style="font-size:1.05rem;font-weight:800;color:#0f172a;">Tidy '+keys.length+' client name'+(keys.length===1?'':'s')+'?</div>'
+      +'<div style="font-size:.8rem;color:#475569;margin:.3rem 0 .6rem;line-height:1.4;">These names have a ride type or leftover label in front (like \u201CA/p-run\u201D or \u201C2XL\u201D). The new name is shown in bold. Untick any you want to leave alone. Rides and the client list are updated, and clients that end up with the same name are merged.</div>'
+      +'<div style="overflow-y:auto;flex:1;border-top:1px solid var(--light);">'+rows+'</div>'
+      +'<div style="display:flex;gap:.6rem;margin-top:.9rem;">'
+      +'<button id="cn-no" style="flex:1;padding:.7rem;border:1.5px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-weight:700;font-family:inherit;cursor:pointer;">Skip names</button>'
+      +'<button id="cn-yes" style="flex:1;padding:.7rem;border:none;border-radius:10px;background:#0f766e;color:#fff;font-weight:700;font-family:inherit;cursor:pointer;">Tidy ticked</button></div></div>';
+    document.body.appendChild(ov);
+    document.getElementById('cn-no').onclick=function(){ ov.remove(); resolve(null); };
+    document.getElementById('cn-yes').onclick=function(){
+      var out={}, n=0;
+      Array.prototype.slice.call(ov.querySelectorAll('.cn-chk')).forEach(function(c){ if(c.checked){ var k=keys[+c.getAttribute('data-i')]; out[k]=changes[k]; n++; } });
+      ov.remove(); resolve(n?out:null);
+    };
+  });
 }
 async function repairImportedClients(){
   var driver=clientStoreDriver();
@@ -38410,9 +38449,8 @@ async function repairImportedClients(){
   var nameKeys=Object.keys(changes);
   var doNames=false;
   if(nameKeys.length){
-    var preview=nameKeys.slice(0,8).map(function(k){ return '\u2022 '+k+'  \u2192  '+changes[k]; }).join('\n');
-    if(nameKeys.length>8) preview+='\n\u2026and '+(nameKeys.length-8)+' more';
-    doNames=await askConfirm('Found '+nameKeys.length+' client name'+(nameKeys.length===1?'':'s')+' with leftover ride labels (like \u201C2XL \u2026 1 of 2\u201D).\n\nClean them up and merge duplicates that end up sharing a name?\n\n'+preview);
+    var _chosen=await _askCleanupNames(changes);   // v1481: pick which names to tidy (all ticked to start)
+    if(_chosen){ changes=_chosen; nameKeys=Object.keys(changes); doNames=true; }
   }
   var _renamedIds=[];
   if(doNames){
@@ -38548,18 +38586,21 @@ function buildClientDB(forDriver){
   try{
     const _ac = archiveClients || {};
     Object.keys(_ac).forEach(k0=>{
-      const k=_fbKeyDec(k0);
+      // v1481: an index saved before the label clean-up may still hold "a/p-run pam day" etc.: file it under the clean name (several old spellings can land on one client)
+      const _cleanN=_cleanClientLabel(_fbKeyDec(k0)) || _fbKeyDec(k0);
+      const k=_cleanN.toLowerCase();
       const a=_ac[k0]; if(!a || !a.n || _isGroupDriverName(a.n)) return;
       const owned = !!(forDriver && clientOwners && clientOwners[k]===forDriver);
       const us = Object.keys(a.by||{}).filter(u=>{ if(!forDriver || owned) return true; const o=_loginToDriver(_fbKeyDec(u)); return o===forDriver || o===_linkedPartner; });
       if(!us.length) return;
-      const e = db[k] || ensure(k, a.n);
+      const e = db[k] || ensure(k, _cleanClientLabel(a.n) || a.n);
       (a.ph||[]).forEach(x=>addPhoneUnique(e.phones, x, ''));
       (a.em||[]).forEach(x=>addEmailUnique(e.emails, x));
       if(a.ad && !e.address) e.address=a.ad;
       (a.dr||[]).forEach(d=>e.drivers.add(d));
       if(a.last && (!e.lastRide || a.last>e.lastRide)) e.lastRide=a.last;
-      const t={ n:0, b:0, y:{}, yu:{}, first:a.first||'' };
+      const t=e._arch || { n:0, b:0, y:{}, yu:{}, first:a.first||'' };   // v1481: add to an earlier spelling of the same client
+      if(a.first && (!t.first || a.first<t.first)) t.first=a.first;
       us.forEach(u=>{
         const b=a.by[u]||{}; if(b.a){ t.n+=b.a[0]||0; t.b+=b.a[1]||0; }
         Object.keys(b.y||{}).forEach(y=>{ const v=b.y[y]; (t.y[y]=t.y[y]||[0,0]); t.y[y][0]+=v[0]||0; t.y[y][1]+=v[1]||0; (t.yu[y]=t.yu[y]||{}); const du=_fbKeyDec(u); t.yu[y][du]=(t.yu[y][du]||0)+(v[0]||0); });
