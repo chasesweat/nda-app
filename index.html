@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191478">
+<meta name="version" content="202608191480">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -2235,7 +2235,7 @@ let DRIVER_PROFILES = {
 // admin tutorial (a button, so the popup isn't blocked), then clears the flag.
 let pendingAdminTutorial = [];
 async function savePendingAdminTutorial(){ try{ await storageSetArray('kat:pendingAdminTutorial', pendingAdminTutorial); }catch(e){ _swallowLog("storageSetArray",e); } }
-async function loadPendingAdminTutorial(){ try{ const d=await storageGet('kat:pendingAdminTutorial'); if(Array.isArray(d)) pendingAdminTutorial=d; }catch(e){} }
+async function loadPendingAdminTutorial(){ try{ const d=await storageGet('kat:pendingAdminTutorial'); if(Array.isArray(d)) pendingAdminTutorial=d; }catch(e){ _swallowLog("load:kat:pendingAdminTutorial",e); } }
 // A newly-promoted admin already did the driver tour — send them to the admin extras only.
 function _adminTutorialUrl(){ return 'nwda-admin-tutorial.html?adminonly=1'; }
 function maybeShowAdminPromotion(){
@@ -2257,7 +2257,7 @@ function maybeShowAdminPromotion(){
 }
 function _openAdminTutorial(){ try{ window.open(_adminTutorialUrl(),'_blank'); }catch(e){} _dismissAdminPromo(); }
 function _dismissAdminPromo(){
-  try{ var i=pendingAdminTutorial.indexOf(currentUser.name); if(i>=0){ pendingAdminTutorial.splice(i,1); savePendingAdminTutorial(); } }catch(e){}
+  try{ var i=pendingAdminTutorial.indexOf(currentUser.name); if(i>=0){ pendingAdminTutorial.splice(i,1); savePendingAdminTutorial(); } }catch(e){ _swallowLog("savePendingAdminTutorial",e); }
   var ov=document.getElementById('admin-promo-overlay'); if(ov) ov.remove();
 }
 function isAdmin(){ return currentUser?.role==='admin'; }
@@ -2701,7 +2701,7 @@ async function _showStorageBlockedHelp(){
     // Told at most once a day - the facts are in the crash log every time, and a modal on every open is just noise.
     try{ var _last=parseInt(localStorage.getItem('nda-storage-help-at')||'0',10); if(_last && Date.now()-_last < 24*3600*1000) return; localStorage.setItem('nda-storage-help-at', String(Date.now())); }catch(e){}
   }
-  var facts=''; try{ facts = await _storageHealthText(); }catch(e){}
+  var facts=''; try{ facts = await _storageHealthText(); }catch(e){ _swallowLog("_storageHealthText",e); }
   var lead = ownOk
     ? 'You\u2019re still logged in, but this phone\u2019s browser refused the storage Firebase uses to remember its sign-in, so it has to sign in again behind the scenes on every open. The app still works; it can just open a little slower.\n\n'
     : 'That\u2019s why you get logged out every time and the app takes longer to open.\n\n';
@@ -3062,7 +3062,7 @@ async function initFirebase(){
         location.reload();
       }catch(e){}
     }, 20000);
-    try{ _ensureStorageHeadroom(); }catch(_e){}
+    try{ _ensureStorageHeadroom(); }catch(_e){ _swallowLog("_ensureStorageHeadroom",_e); }
     // Sign in anonymously so the database can require an authenticated client
     // (lets us lock the security rules to "auth != null" instead of fully public).
     if(firebase.auth){
@@ -3182,7 +3182,7 @@ function _bumpDataVersion(coll){   // call AFTER the data write succeeded
   }catch(e){}
 }
 function _bumpDataVersionForPath(path){   // outbox replay: 'kat/driverSettings/Name' -> bump 'kat:driverSettings'
-  try{ var m=/^kat\/([^\/]+)/.exec(String(path||'')); if(m) _bumpDataVersion('kat:'+m[1]); }catch(e){}
+  try{ var m=/^kat\/([^\/]+)/.exec(String(path||'')); if(m) _bumpDataVersion('kat:'+m[1]); }catch(e){ _swallowLog("_bumpDataVersion",e); }
 }
 async function _slowCacheGet(key){
   try{
@@ -3253,14 +3253,14 @@ function _attachSlowWatch(coll, onChange, attachFullListener){
       _verMemo = null;
       Promise.resolve().then(function(){ return _dataVersions(true); }).then(function(){ return onChange(); }).catch(function(){});
     });
-  }catch(e){ try{ attachFullListener(); }catch(_e){} }
+  }catch(e){ try{ attachFullListener(); }catch(_e){ _swallowLog("attachFullListener",_e); } }
 }
 async function storageGet(key) {
   // Every array load records what was in it, so storageSetArray can later tell "I deleted this"
   // apart from "someone else added this" (v873). Done here rather than at each call site
   // because there are dozens of loads and one missed seeding would silently turn the merge
   // guard into a resurrect-deleted-items bug - worse than not having it.
-  var _seed = function(v){ try{ if(Array.isArray(v)) _seedArrayBaseline(key, v); }catch(e){} return v; };
+  var _seed = function(v){ try{ if(Array.isArray(v)) _seedArrayBaseline(key, v); }catch(e){ _swallowLog("_seedArrayBaseline",e); } return v; };
   // v1466: rarely-changing shared records come from the phone copy when the change marker still matches (see _slowGet)
   var _slowCtx = null;
   if(fbDB && _isSlowColl(key)){
@@ -3357,7 +3357,7 @@ function _renderStaleReadBar(){
 const CHASE_AUDIT_ENABLED = true;
 let chaseAuditOn = true;   // Chase-toggleable (default ON for testing)
 async function saveChaseAudit(){ try{ await storageSet('kat:chaseAuditOn', chaseAuditOn); }catch(e){ _swallowLog("storageSet",e); } }
-async function loadChaseAudit(){ try{ const d=await storageGet('kat:chaseAuditOn'); if(typeof d==='boolean') chaseAuditOn=d; }catch(e){} }
+async function loadChaseAudit(){ try{ const d=await storageGet('kat:chaseAuditOn'); if(typeof d==='boolean') chaseAuditOn=d; }catch(e){ _swallowLog("load:kat:chaseAuditOn",e); } }
 // Owner override (v864). Persisted in globalSettings so it survives reloads and applies on
 // whichever device the owner is using, rather than being a per-device setting he'd have to
 // remember to turn on again.
@@ -3435,7 +3435,7 @@ function _auditAdminChange(key){
     _auditPending[label]=true;
     if(_auditTimer) clearTimeout(_auditTimer);
     _auditTimer=setTimeout(_auditFlush, 1800);
-  }catch(e){}
+  }catch(e){ _swallowLog("_auditKeyLabel",e); }
 }
 function _auditFlush(){
   try{
@@ -3543,7 +3543,7 @@ async function storageSet(key, val) {
   // Write to Firebase
   var _ok = true;
   var _gp=key.replace(/:/g,'/'), _gq=false;
-  if(fbDB){ try{ _gq=_gobRecord(_gp, _mirrorBase(key), val); }catch(e){} }     // v1383: wait on this phone until the server confirms
+  if(fbDB){ try{ _gq=_gobRecord(_gp, _mirrorBase(key), val); }catch(e){ _swallowLog("_gobRecord",e); } }     // v1383: wait on this phone until the server confirms
   // v1383: while the phone knows it is offline, do NOT hand Firebase a blind write to replay later (it would overwrite whatever others
   // changed in the meantime); keep it in the outbox, where it is merged on reconnect.
   var _heldOffline = !!(fbDB && _gq && window._fbConnected===false);
@@ -3557,7 +3557,7 @@ async function storageSet(key, val) {
   if(_ok && !_heldOffline) _bumpDataVersion(key);   // v1466
   // Also write to localStorage as backup - budgeted, see _lsMirror() (v1258)
   _lsMirror(key, JSON.stringify(val), !!fbDB && _ok);
-  try{ _auditAdminChange(key); }catch(e){}
+  try{ _auditAdminChange(key); }catch(e){ _swallowLog("_auditAdminChange",e); }
   return _ok;
 }
 
@@ -3669,7 +3669,7 @@ async function storageSetOne(coll, key, val, wholeObj){
   }
   var _ok = true;
   var _gp1=String(coll).replace(/:/g,'/')+'/'+k, _gq1=false;
-  if(fbDB){ try{ _gq1=_gobRecord(_gp1, _mirrorBase(coll, k), val); }catch(e){} }   // v1383
+  if(fbDB){ try{ _gq1=_gobRecord(_gp1, _mirrorBase(coll, k), val); }catch(e){ _swallowLog("_gobRecord",e); } }   // v1383
   var _held1 = !!(fbDB && _gq1 && window._fbConnected===false);     // v1383: offline -> outbox, merged on reconnect (see storageSet)
   if(fbDB && !_held1){
     await ensureFbAuth();
@@ -3683,7 +3683,7 @@ async function storageSetOne(coll, key, val, wholeObj){
   if(wholeObj!==undefined && !(fbDB && _isOwnOnly(coll))){   // v1465: a partial (own-entry) record is never mirrored as if it were the whole collection
     _lsMirror(coll, JSON.stringify(wholeObj), !!fbDB && _ok);   // budgeted (v1258)
   }
-  try{ _auditAdminChange(coll); }catch(e){}
+  try{ _auditAdminChange(coll); }catch(e){ _swallowLog("_auditAdminChange",e); }
   return _ok;
 }
 
@@ -3851,7 +3851,7 @@ function setupRealtimeListeners(){
       // data) used to redraw the dashboard, calendar and open pages once per update on the main thread; now they are folded into one redraw
       // about a quarter of a second after the last update, so incoming changes never pile up on the screen the driver is using.
       _liveRenderSoon();
-      try{ _cacheSnapshotWriteDebounced(); }catch(e){}
+      try{ _cacheSnapshotWriteDebounced(); }catch(e){ _swallowLog("_cacheSnapshotWriteDebounced",e); }
     }
   });
   // Listen for comment changes
@@ -3915,9 +3915,9 @@ function setupRealtimeListeners(){
     // of this phone's own saves); the clean-ups can change the list, so after they run the result is what is remembered.
     var _sqKey=null; try{ _sqKey=JSON.stringify(savedQuotes); }catch(_e){}
     if(_sqKey!==null && _sqKey===window._sqHandledKey) return;
-    try{ _fixSavedRoundTripTraffic(); }catch(e){}
-    try{ _dedupeSameIdQuotes(); }catch(e){}
-    try{ _dedupePartialQuotes(); }catch(e){}
+    try{ _fixSavedRoundTripTraffic(); }catch(e){ _swallowLog("_fixSavedRoundTripTraffic",e); }
+    try{ _dedupeSameIdQuotes(); }catch(e){ _swallowLog("_dedupeSameIdQuotes",e); }
+    try{ _dedupePartialQuotes(); }catch(e){ _swallowLog("_dedupePartialQuotes",e); }
     try{ window._sqHandledKey=JSON.stringify(savedQuotes); }catch(_e){ window._sqHandledKey=null; }
     try{ if(typeof renderSavedQuotes==='function' && document.getElementById('saved-quotes-wrap')) renderSavedQuotes(); }catch(e){}
   });
@@ -4163,7 +4163,7 @@ function _cacheSnapshotWrite(){
     try{
       _idbCachePut(_NDA_CACHE_KEY, json).then(function(){
         try{ localStorage.removeItem(_NDA_CACHE_KEY); }catch(e){}
-      }).catch(function(){ try{ _cacheSnapshotWriteLS(json); }catch(e){} });
+      }).catch(function(){ try{ _cacheSnapshotWriteLS(json); }catch(e){ _swallowLog("_cacheSnapshotWriteLS",e); } });
       return;
     }catch(e){}
     _cacheSnapshotWriteLS(json);
@@ -4186,7 +4186,7 @@ function _cacheSnapshotWriteLS(json){
 }
 function _cacheSnapshotWriteDebounced(){
   if(!window._dataFresh || window._dataLoadFailed) return;   // never re-save a stale or mid-load state as the cache
-  try{ if(_cacheWriteTimer) clearTimeout(_cacheWriteTimer); _cacheWriteTimer=setTimeout(function(){ _cacheWriteTimer=null; try{ _cacheSnapshotWrite(); }catch(e){} }, 4000); }catch(e){}
+  try{ if(_cacheWriteTimer) clearTimeout(_cacheWriteTimer); _cacheWriteTimer=setTimeout(function(){ _cacheWriteTimer=null; try{ _cacheSnapshotWrite(); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); } }, 4000); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); }
 }
 // ── FRESH-ONLY TEST MODE + OPEN TIMING (v1215) ────────────────────────────────
 // Chase wants a real-world test: turn OFF the saved copy on his and Morgan's phones only, see how slow
@@ -4471,7 +4471,7 @@ async function _loadAppData() {
     await Promise.all([
       (async()=>{ try{ setTimeout(function(){ try{ checkSubExpiries(); }catch(e){} }, 4000); }catch(e){} })(),
       (async()=>{ try{ setTimeout(function(){ try{ checkIrsRateCurrent(); }catch(e){} }, 5000); }catch(e){} })(),
-      (async()=>{ try{ var _cvBoot=await storageGet('kat:driverColorVault'); if(_cvBoot && typeof _cvBoot==='object') driverColorVault=_cvBoot; }catch(e){} })(),
+      (async()=>{ try{ var _cvBoot=await storageGet('kat:driverColorVault'); if(_cvBoot && typeof _cvBoot==='object') driverColorVault=_cvBoot; }catch(e){ _swallowLog("load:kat:driverColorVault",e); } })(),
       loadDriverExtras(),
       (async()=>{
         const storedProfiles = await storageGet('kat:driverProfiles');
@@ -4528,7 +4528,7 @@ async function _loadAppData() {
     // ever see. Written to the crash log with the step it died in, and the live listeners are
     // attached anyway - they're what deliver real data, and nothing here should be able to stop them.
     try{ _logCrash('load-error', 'Load failed at: '+(window._loadStep||'unknown step')+' - '+((err && err.message)||String(err)), err && err.stack); }catch(_e){}
-    try{ setupRealtimeListeners(); }catch(_e){}
+    try{ setupRealtimeListeners(); }catch(_e){ _swallowLog("setupRealtimeListeners",_e); }
     // Still try to show the app with defaults
     rides = rides.length ? rides : SEED_RIDES;
   }
@@ -4700,13 +4700,13 @@ async function _loadAppDataBackground(){
     try{ _logCrash('bg-load-error', 'Background load failed at: '+(window._bgStep||'unknown')+' - '+((err&&err.message)||String(err)), err&&err.stack); }catch(_e){}
   }finally{
     window._bgStep = ''; window._bgLoadPending = false; window._bgLoaded = true;
-    try{ _attachDocsWatch(); }catch(e){}
+    try{ _attachDocsWatch(); }catch(e){ _swallowLog("_attachDocsWatch",e); }
     try{ _schedulePrune(); }catch(e){}
     try{ setTimeout(function(){ _pcMaybePrompt(true); }, 3000); }catch(e){}
     try{ window._bgLoadMs = Date.now()-_t0; }catch(e){}
     try{ if(window._bgLoadResolve) window._bgLoadResolve(); }catch(e){}
     try{ if(currentUser && typeof _cacheRerenderAfterRefresh==='function') _cacheRerenderAfterRefresh(); }catch(e){}
-    try{ if(!window._dataLoadFailed) _cacheSnapshotWrite(); }catch(e){}
+    try{ if(!window._dataLoadFailed) _cacheSnapshotWrite(); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); }
   }
 }
 
@@ -4768,7 +4768,7 @@ async function initApp() {
         window._dataFresh = true;
         try{ if(window._dataFreshResolve) window._dataFreshResolve(); }catch(e){}
         try{ if(currentUser) _cacheRerenderAfterRefresh(); }catch(e){}
-        try{ _cacheSnapshotWrite(); }catch(e){}
+        try{ _cacheSnapshotWrite(); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); }
       }).catch(function(err){
         console.error('background refresh failed', err);
         // DATA-LOSS BUG, reported directly: Morgan assigned a batch of rides on her computer; when
@@ -4849,7 +4849,7 @@ async function initApp() {
         window._dataFresh = true;
         try{ var _sb=document.getElementById('nda-stale-banner'); if(_sb) _sb.remove(); }catch(e){ _swallowLog("remove",e); }
         try{ if(currentUser && typeof _cacheRerenderAfterRefresh==='function') _cacheRerenderAfterRefresh(); }catch(e){}
-        try{ _cacheSnapshotWrite(); }catch(e){}
+        try{ _cacheSnapshotWrite(); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); }
       }).catch(function(){});
     }
   }catch(e){
@@ -4864,7 +4864,7 @@ async function initApp() {
   // claimed fresh data (and then saved the saved copy - see _cacheSnapshotWrite's guard) (v1221).
   if(!window._dataLoadFailed) window._dataFresh = true;
   _revealAfterLoad();
-  try{ _cacheSnapshotWrite(); }catch(e){}
+  try{ _cacheSnapshotWrite(); }catch(e){ _swallowLog("_cacheSnapshotWrite",e); }
 }
 
 // ── Tutorial banner shown on login ──
@@ -5266,7 +5266,7 @@ function _offerPastQuotesPurge(){
       if(gone.length){
         try{ var k=JSON.parse(localStorage.getItem('nda-removed-past-quotes')||'[]'); gone.forEach(function(q){ k.push({removedAt:_syncNow(), quote:q}); }); localStorage.setItem('nda-removed-past-quotes', JSON.stringify(k.slice(-20))); }catch(e){}
         savedQuotes=(savedQuotes||[]).filter(function(q){ return gone.indexOf(q)<0; });
-        try{ await saveSavedQuotes(); }catch(e){}
+        try{ await saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
         try{ renderSavedQuotes(); }catch(e){}
         try{ showToast(gone.length+' old quote'+(gone.length>1?'s':'')+' deleted'); }catch(e){}
       }
@@ -6001,7 +6001,7 @@ function _outboxStuckLog(){
     });
   }catch(e){}
 }
-setInterval(function(){ try{ _outboxStuckLog(); }catch(e){} try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} }, 60000);
+setInterval(function(){ try{ _outboxStuckLog(); }catch(e){ _swallowLog("_outboxStuckLog",e); } try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} }, 60000);
 // Push on the way out and on the way back: switching away from the app, or the connection returning, sends whatever waits.
 document.addEventListener('visibilitychange', function(){ try{ if(document.visibilityState==='hidden' && _outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} });
 window.addEventListener('pagehide', function(){ try{ if(_outboxCount()>0 && window._fbConnected!==false) _outboxReplayAll(); }catch(e){} });
@@ -6293,7 +6293,7 @@ async function _saveRidesInner(){
   // the site's ~5M-character quota, and at 100% full Firebase can no longer sign in (v1258). Budgeted.
   _lsMirror('kat:rides', JSON.stringify(arr), !!fbDB);
 
-  if(!fbDB){ _snapshotRidesBaseline(arr); try{ _auditAdminChange('kat:rides'); }catch(_e){} return true; }
+  if(!fbDB){ _snapshotRidesBaseline(arr); try{ _auditAdminChange('kat:rides'); }catch(_e){ _swallowLog("_auditAdminChange",_e); } return true; }
 
   let changed = null;
   if(_ridesBaseline.length === arr.length){
@@ -6353,7 +6353,7 @@ async function _saveRidesInner(){
     if(changed && Object.keys(changed).length === 0){
       // Nothing actually moved. Several call sites save defensively after a no-op edit.
       _snapshotRidesBaseline(arr);
-      try{ _auditAdminChange('kat:rides'); }catch(_e){}
+      try{ _auditAdminChange('kat:rides'); }catch(_e){ _swallowLog("_auditAdminChange",_e); }
       return true;
     }
     if(changed){
@@ -6498,13 +6498,13 @@ async function _saveRidesInner(){
         var _w = _wlConflicts.length===1 ? ('\u201C'+(_wlConflicts[0].client||'A ride')+'\u201D was') : (_wlConflicts.length+' rides were');
         try{ showToast(_w+' changed on another device \u2014 your change wasn\u2019t saved. Showing the latest; please check and redo it.','error'); }catch(_e){}
       }
-      try{ _auditAdminChange('kat:rides'); }catch(_e){}
+      try{ _auditAdminChange('kat:rides'); }catch(_e){ _swallowLog("_auditAdminChange",_e); }
       return true;
     }
   }catch(e){ console.warn('Firebase write failed:', e); ok = false; }
 
   if(ok) _snapshotRidesBaseline(arr);
-  try{ _auditAdminChange('kat:rides'); }catch(_e){}
+  try{ _auditAdminChange('kat:rides'); }catch(_e){ _swallowLog("_auditAdminChange",_e); }
   return ok;
 }
 
@@ -6528,7 +6528,7 @@ function _dedupeSameIdQuotes(){
   if(!gone.length) return 0;
   try{ var keep=JSON.parse(localStorage.getItem('nda-removed-dupe-quotes')||'[]'); gone.forEach(function(q){ keep.push({removedAt:_syncNow(), quote:q}); }); localStorage.setItem('nda-removed-dupe-quotes', JSON.stringify(keep.slice(-20))); }catch(e){}
   savedQuotes=list.filter(function(q){ return gone.indexOf(q)<0; });
-  try{ saveSavedQuotes(); }catch(e){}
+  try{ saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
   try{ showToast(gone.length+(gone.length>1?' duplicate copies':' duplicate copy')+' of saved quotes removed'); }catch(e){}
   return gone.length;
 }
@@ -6551,7 +6551,7 @@ function _dedupePartialQuotes(){
   if(!gone.length) return 0;
   try{ var keep=JSON.parse(localStorage.getItem('nda-removed-partial-quotes')||'[]'); gone.forEach(function(q){ keep.push({removedAt:_syncNow(), quote:q}); }); localStorage.setItem('nda-removed-partial-quotes', JSON.stringify(keep.slice(-20))); }catch(e){}
   savedQuotes = list.filter(function(q){ return gone.indexOf(q)<0; });
-  try{ saveSavedQuotes(); }catch(e){}
+  try{ saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
   try{ showToast(gone.length+' unfinished duplicate quote'+(gone.length>1?'s were':' was')+' removed from Saved Quotes'); }catch(e){}
   return gone.length;
 }
@@ -6578,7 +6578,7 @@ function _fixSavedRoundTripTraffic(){
     q.price=nt; changed++;
   });
   if(changed||kept){
-    try{ saveSavedQuotes(); }catch(e){}
+    try{ saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
     try{ if(changed) showToast(changed+' saved round-trip quote'+(changed>1?'s':'')+' re-priced for the return leg\u2019s traffic hours'+(kept?' ('+kept+' with a typed price left alone)':'')); }catch(e){}
   }
   return {changed:changed, kept:kept};
@@ -6787,7 +6787,7 @@ function _ensureHistoryForDate(dateStr){
     if(!(dateStr < _archiveCutoffStr())) return;
     if(!_historyMayExist()) return;
     ensureHistoryLoaded();
-  }catch(e){}
+  }catch(e){ _swallowLog("ensureHistoryLoaded",e); }
 }
 
 // Move rides older than the cutoff into the archive node. Non-destructive:
@@ -9868,8 +9868,8 @@ async function _flushTrailSpill(){
     }
   }
 }
-window.addEventListener('pagehide', function(){ try{ _flushTrailSpill(); }catch(e){} });
-document.addEventListener('visibilitychange', function(){ try{ if(document.visibilityState==='hidden') _flushTrailSpill(); }catch(e){} });
+window.addEventListener('pagehide', function(){ try{ _flushTrailSpill(); }catch(e){ _swallowLog("_flushTrailSpill",e); } });
+document.addEventListener('visibilitychange', function(){ try{ if(document.visibilityState==='hidden') _flushTrailSpill(); }catch(e){ _swallowLog("_flushTrailSpill",e); } });
 async function loadOlderRideHistory(rideId, btn){
   var box=document.getElementById('older-hist-'+rideId); if(!box) return;
   if(btn) btn.disabled=true;
@@ -10307,7 +10307,7 @@ async function _saveBookingWithRetry(made){
         var xi=rides.indexOf(x); if(xi>-1) rides.splice(xi,1);
         try{ window._pendingUnsavedRideIds && window._pendingUnsavedRideIds.delete(x.id); }catch(e){}
         try{ if(x.driver) _clearUnreadAssignedNotif(x.driver, x.id); }catch(e){}
-        try{ _outboxClear([x.id]); }catch(e){}   // v1457: Cancel means nothing was booked, so the phone must not send it later either
+        try{ _outboxClear([x.id]); }catch(e){ _swallowLog("_outboxClear",e); }   // v1457: Cancel means nothing was booked, so the phone must not send it later either
       });
       showToast('Not saved \u2014 nothing was booked. Your entries are still on the form.','error');
       return false;
@@ -11680,7 +11680,7 @@ async function textSavedQuote(qid){
   // optional savedQuote parameter.
   let body = quoteTextMessage(first, q);
   q.sentAt=_syncNow();
-  try{ await saveSavedQuotes(); }catch(e){}
+  try{ await saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
   renderSavedQuotes();
   try{ var host=document.getElementById('sq-modal-host'); if(host){ _closeSqModal(); openSavedQuoteDetail(qid); } }catch(e){}
   const isiOS=/iPad|iPhone|iPod/.test(navigator.userAgent||'');
@@ -11690,7 +11690,7 @@ async function textSavedQuote(qid){
 async function deleteSavedQuote(qid){
   const i=(savedQuotes||[]).findIndex(function(q){return q._quoteId===qid;}); if(i<0) return;
   savedQuotes=savedQuotes.filter(function(q){ return !(q && q._quoteId===qid); });   // v1449: every copy with this number (never touches a ride)
-  try{ await saveSavedQuotes(); }catch(e){}
+  try{ await saveSavedQuotes(); }catch(e){ _swallowLog("saveSavedQuotes",e); }
   renderSavedQuotes();
 }
 
@@ -13162,7 +13162,7 @@ async function saveColorVault(){
         if(!mine || (r.at && (!mine.at || r.at>mine.at))) driverColorVault[k]=r;
       }
     }
-  }catch(e){}
+  }catch(e){ _swallowLog("load:kat:driverColorVault",e); }
   try{ await storageSet('kat:driverColorVault', driverColorVault); }catch(e){ _swallowLog("storageSet",e); }
 }
 // Record a color as the driver's official saved code — ONLY bumps when it truly changes.
@@ -13198,7 +13198,7 @@ async function saveDriverColorToVault(name){
   var live=_normHex(driverColor(name));
   if(!live){ showToast('No colour set for '+String(name).split(' ')[0],'error'); return; }
   driverColorVault[name]={ hex:live, by:(currentUser&&currentUser.name)||'', at:nowET().toISOString() };
-  try{ await saveColorVault(); }catch(e){}
+  try{ await saveColorVault(); }catch(e){ _swallowLog("saveColorVault",e); }
   try{ renderAccessControl(); }catch(e){}
   showToast('\u2713 Saved '+String(name).split(' ')[0]+'\u2019s code '+live);
 }
@@ -13214,7 +13214,7 @@ async function saveAllColorsToVault(){
     n++;
   });
   if(!n){ showToast('Every colour is already saved'); return; }
-  try{ await saveColorVault(); }catch(e){}
+  try{ await saveColorVault(); }catch(e){ _swallowLog("saveColorVault",e); }
   try{ renderAccessControl(); }catch(e){}
   showToast('\u2713 Saved '+n+' colour code'+(n===1?'':'s'));
 }
@@ -17967,10 +17967,10 @@ async function markRideUnpaid(id){
         if(fp.paidRides){ var _i=fp.paidRides.indexOf(r.id); if(_i>=0) fp.paidRides.splice(_i,1); }
         if(fp.pendingRides){ var _j=fp.pendingRides.indexOf(r.id); if(_j>=0) fp.pendingRides.splice(_j,1); }
         if(!fp.paidRides||!fp.paidRides.length){ delete fp.paid; delete fp.paidAt; }
-        try{ await saveFeePayments(_k); }catch(e){}
+        try{ await saveFeePayments(_k); }catch(e){ _swallowLog("saveFeePayments",e); }
       }
     }
-  }catch(e){}
+  }catch(e){ _swallowLog("saveFeePayments",e); }
   try{ refreshDash(); }catch(e){} _refreshAfterFeeChange();
   try{ openRideModal(r.id); }catch(e){}
   showToast('Marked unpaid \u2014 fare and 15% fee reopened');
@@ -20294,7 +20294,7 @@ window.addEventListener('online', function(){
 // on reconnect right below - same two-layer pattern already established for a failed save.
 async function _retryRidesLoad(){
   var fresh = null;
-  try{ fresh = await storageGet('kat:rides'); }catch(e){}
+  try{ fresh = await storageGet('kat:rides'); }catch(e){ _swallowLog("load:kat:rides",e); }
   if(fresh){
     rides = fresh;
     _archiveLoaded = false; window._archivedHeldList = null;     // history is not in a freshly loaded list
@@ -21698,7 +21698,7 @@ async function requestAdminPromotion(targetName){
   if(approvals>=2){
     target.role='admin';
     await savePasswords();
-    try{ if(pendingAdminTutorial.indexOf(targetName)<0){ pendingAdminTutorial.push(targetName); await savePendingAdminTutorial(); } }catch(e){}
+    try{ if(pendingAdminTutorial.indexOf(targetName)<0){ pendingAdminTutorial.push(targetName); await savePendingAdminTutorial(); } }catch(e){ _swallowLog("savePendingAdminTutorial",e); }
     var approvedBy=Array.from(adminPromotionRequests[targetName]).join(', ');
     delete adminPromotionRequests[targetName];
     if(fbDB){ try{ await fbRef('nda/kat/adminPromotionRequests/'+targetName.replace(/[.#$/\[\]]/g,'_')).remove(); }catch(e){ _swallowLog("remove",e); }
@@ -21984,7 +21984,7 @@ async function _volunteerForRideInner(id){
   var nmsg=first+' is willing to cover '+(r.client||'a ride')+' on '+fmtDateShort(r.date)+'. Open the ride to assign a driver.';
   if(owner && owner!==myDriver){ try{ addNotification(owner, r, 'volunteer', nmsg); if(typeof sendPushToDriver==='function') sendPushToDriver(owner, '\uD83D\uDE4B Someone can cover \u2014 NWDA', nmsg); await saveNotifs(); updateNotifBadge(); }catch(e){ _swallowLog("sendPushToDriver",e); } }
   var cmsg={sender:currentUser?.name||'',text:'\uD83D\uDE4B '+first+' can cover '+(r.client||'this ride')+' on '+fmtDateShort(r.date)+' \u2014 waiting for '+(owner?owner.split(' ')[0]:'the owner')+' to assign.',ts:Date.now(),read:false};
-  if(fbDB){ try{ await ensureFbAuth(); await fbRef('nda/kat/chat/offerings').push(cmsg); }catch(e){} }
+  if(fbDB){ try{ await ensureFbAuth(); await fbRef('nda/kat/chat/offerings').push(cmsg); }catch(e){ _swallowLog("ensureFbAuth",e); } }
   if(!chatMessages.offerings) chatMessages.offerings=[];
   chatMessages.offerings.push(cmsg);
   if(chatChannel==='offerings'){ renderChatMessages(); }
@@ -22011,7 +22011,7 @@ async function assignVolunteer(id, driverName){
   // Removed the duplicate; this now matches that same, already-correct pattern.
   try{ addNotification(driverName, r, 'assigned', 'You were assigned '+(r.client||'a ride')+' on '+fmtDateShort(r.date)+' at '+(r.time||'\u2014')+' ($'+(r.price||0)+')'); await saveNotifs(); updateNotifBadge(); }catch(e){ _swallowLog("saveNotifs",e); }
   var cmsg={sender:currentUser?.name||'',text:'\u2705 '+first+' is covering '+(r.client||'this ride')+' on '+fmtDateShort(r.date)+'.',ts:Date.now(),read:false};
-  if(fbDB){ try{ await ensureFbAuth(); await fbRef('nda/kat/chat/offerings').push(cmsg); }catch(e){} }
+  if(fbDB){ try{ await ensureFbAuth(); await fbRef('nda/kat/chat/offerings').push(cmsg); }catch(e){ _swallowLog("ensureFbAuth",e); } }
   if(!chatMessages.offerings) chatMessages.offerings=[];
   chatMessages.offerings.push(cmsg);
   if(chatChannel==='offerings'){ renderChatMessages(); }
@@ -24212,7 +24212,7 @@ async function saveOnboarding(){
     // - confusing after they just changed it themselves. Firebase write above already made
     // this the correct value for every device; this just makes sure this device's own cache
     // agrees immediately instead of waiting up to 24h to catch up with itself.
-    try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(dn, _onbGeneratedCard); }catch(e){}
+    try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(dn, _onbGeneratedCard); }catch(e){ _swallowLog("_writeDriverPhotoOverrideCacheEntry",e); }
   }
   // Mark onboarding as completed so an admin "re-prompt all" reset clears for this driver.
   p.onboardedAt = _syncNow();
@@ -24230,7 +24230,7 @@ async function saveOnboarding(){
   closeOnboarding(false);
   // Refresh any profile views
   try{ if(typeof renderMyProfileCard==='function') renderMyProfileCard(); }catch(e){}
-  try{ if(typeof syncPublicDriverDirectory==='function') syncPublicDriverDirectory(dn); }catch(e){}
+  try{ if(typeof syncPublicDriverDirectory==='function') syncPublicDriverDirectory(dn); }catch(e){ _swallowLog("syncPublicDriverDirectory",e); }
   // Prompt them to set their availability (days off / unavailable dates) — this
   // lives on the profile page, so offer to take them there.
   // availability is offered via the custom post-setup choice + the profile page (no native confirm, which fails in PWAs)
@@ -26153,7 +26153,7 @@ async function approveFeeWaive(rideId){
   var wr=feePayments[key].waivedRides=(feePayments[key].waivedRides||[]);
   if(wr.indexOf(req.rideId)<0) wr.push(req.rideId);
   req.status='approved'; req.resolvedAt=_syncNow();
-  try{ await saveFeePayments(); }catch(e){} await saveFeeWaiveRequests();
+  try{ await saveFeePayments(); }catch(e){ _swallowLog("saveFeePayments",e); } await saveFeeWaiveRequests();
   try{ addNotification(driver, {id:req.rideId,client:req.client,date:req.date}, 'fee_waive_approved', (owner.split(' ')[0])+' waived the 15% fee for '+(req.client||'the')+'\u2019s ride on '+(typeof fmtDateShort==='function'?fmtDateShort(req.date):req.date)+' \u2713'); await saveNotifs(); }catch(e){ _swallowLog("saveNotifs",e); }
   showToast('\u2713 Fee waived for '+(req.client||'that ride'));
   _refreshAfterFeeChange();
@@ -26624,7 +26624,7 @@ async function profileWaiveMonth(){
   feePayments[key].waiveScope='specificMonth';
   feePayments[key].waiveFrom=yr+'-'+mo+'-01';
   feePayments[key].waiveUntil=yr+'-'+mo+'-'+String(last).padStart(2,'0');
-  try{ await saveFeePayments(key); }catch(e){}
+  try{ await saveFeePayments(key); }catch(e){ _swallowLog("saveFeePayments",e); }
   _refreshAfterFeeChange();
   renderProfileWaive();
   var mn=['','January','February','March','April','May','June','July','August','September','October','November','December'][parseInt(mo,10)]||'';
@@ -27062,7 +27062,7 @@ function _expensesNotLoadedNote(){
   }catch(e){ return ''; }
 }
 async function _retryExpensesLoad(){
-  try{ await loadExpenses(); }catch(e){}
+  try{ await loadExpenses(); }catch(e){ _swallowLog("loadExpenses",e); }
   try{ if(window._fbReadOk && window._fbReadOk['kat:driverExpenses']){ window._storageTimeouts=(window._storageTimeouts||[]).filter(function(k){ return k!=='kat:driverExpenses'; }); showToast('Expenses loaded'); } else showToast('Still could not reach your expenses','error'); }catch(e){}
   try{ renderDashIncome(); }catch(e){}
   try{ if(typeof renderIncome==='function') renderIncome(); }catch(e){}
@@ -27787,7 +27787,7 @@ async function saveDriverCards(){
     // Same reasoning as saveOnboarding's own cache-refresh: don't let this device's local
     // v802 cache serve a stale pre-edit photo back to whoever's looking at dn's card next,
     // on this device, before the 24h window would otherwise catch up on its own.
-    try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(dn, vehicles[0].photo||''); }catch(e){}
+    try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(dn, vehicles[0].photo||''); }catch(e){ _swallowLog("_writeDriverPhotoOverrideCacheEntry",e); }
   }catch(e){ console.warn('save driver photo', e); }
   try{ if(typeof _driverCardImgCache!=='undefined') Object.keys(_driverCardImgCache).forEach(function(k){ if(k===dn || k.indexOf(dn+'#')===0) delete _driverCardImgCache[k]; }); }catch(e){}
   var ov=document.getElementById('edit-photo-overlay'); if(ov) ov.remove();
@@ -28351,7 +28351,7 @@ async function revokeSubAccess(name){
   sub.deactivatedBy = (currentUser&&currentUser.name)||'';
   sub.comped = false;
   sub.upgraded = false;
-  try{ await saveSubscriptions(); }catch(e){}
+  try{ await saveSubscriptions(); }catch(e){ _swallowLog("saveSubscriptions",e); }
   var n = dName ? await _alertOwnersDriverInactive(dName) : 0;
   try{ renderAccessControl(); }catch(e){}
   showToast(first+' deactivated'+(n?(' \u2014 '+n+' client owner'+(n===1?'':'s')+' alerted'):''));
@@ -28362,7 +28362,7 @@ async function reactivateSubAccess(name){
   var sub = subscriptions[name] = subscriptions[name]||{};
   sub.deactivated = false;
   delete sub.deactivatedAt; delete sub.deactivatedBy;
-  try{ await saveSubscriptions(); }catch(e){}
+  try{ await saveSubscriptions(); }catch(e){ _swallowLog("saveSubscriptions",e); }
   try{ renderAccessControl(); }catch(e){}
   showToast(String(name).split(' ')[0]+' reactivated \u2014 they can be scheduled again');
 }
@@ -31860,7 +31860,7 @@ async function _publishUserDriverMap(){
   try{
     if(!fbDB) return;
     var cur = null;
-    try{ cur = await storageGet('kat:userDriverMap'); }catch(e){}
+    try{ cur = await storageGet('kat:userDriverMap'); }catch(e){ _swallowLog("load:kat:userDriverMap",e); }
     if(cur && JSON.stringify(cur)===JSON.stringify(USER_DRIVER_MAP)) return;  // already current
     await storageSet('kat:userDriverMap', USER_DRIVER_MAP);
   }catch(e){ console.warn('publish userDriverMap failed (non-fatal):', e); }
@@ -32189,7 +32189,7 @@ async function saveMyExpenses(){
   if(fbDB){
     try{
       if(fbDB && !(window._fbReadOk && window._fbReadOk['kat:driverExpenses'])){ await loadExpenses(); }
-    }catch(e){}
+    }catch(e){ _swallowLog("loadExpenses",e); }
     if(fbDB && !(window._fbReadOk && window._fbReadOk['kat:driverExpenses'])){
       showToast('Could not reach your saved expenses - nothing was changed. Check your connection and try again.','error'); return;
     }
@@ -32326,7 +32326,7 @@ function _ensureTrialStarted(name){
   var sub = subscriptions[name] = subscriptions[name] || {};
   if(_isComped(name)) return;
   if(sub.upgraded === true && new Date(sub.upgradeExpiresAt||0) > nowET()) return;
-  if(!sub.trialStart){ sub.trialStart = nowET().toISOString(); try{ saveSubscriptions(); }catch(e){} }
+  if(!sub.trialStart){ sub.trialStart = nowET().toISOString(); try{ saveSubscriptions(); }catch(e){ _swallowLog("saveSubscriptions",e); } }
 }
 function _showTrialBanner(daysLeft){
   if(BETA_HIDE_BILLING_STATUS_UI) return; // see the flag's own comment - trivially reversible later
@@ -32571,7 +32571,7 @@ function renderIncome(){
   const personalView = (!admin && !!myName) || (admin && !!dName && dName===myName);
   const {start,end,label} = getIncomeDateRange();
   // v1261: a range that reaches back past the live window needs the archive, or it would silently show less.
-  try{ if(start) _ensureHistoryForDate(toDateStr(start)); }catch(e){}
+  try{ if(start) _ensureHistoryForDate(toDateStr(start)); }catch(e){ _swallowLog("_ensureHistoryForDate",e); }
 
   document.getElementById('income-subtitle').textContent =
     (dName||'All Drivers') + (label?' · '+label:'');
@@ -33349,7 +33349,7 @@ let cautiousList=[]; let clientOwners={};
 // of free text or a pattern that might just be coincidence.
 let clientTerminalPrefs={};
 async function saveClientTerminalPrefs(){ try{ await storageSet('kat:clientTerminalPrefs', clientTerminalPrefs); }catch(e){ _swallowLog("storageSet",e); } }
-async function loadClientTerminalPrefs(){ try{ const d=await storageGet('kat:clientTerminalPrefs'); if(d && typeof d==='object') clientTerminalPrefs=d; }catch(e){} }
+async function loadClientTerminalPrefs(){ try{ const d=await storageGet('kat:clientTerminalPrefs'); if(d && typeof d==='object') clientTerminalPrefs=d; }catch(e){ _swallowLog("load:kat:clientTerminalPrefs",e); } }
 // Per-route locked mileage: once a route (origin+destination pair) has been looked up on
 // Google Maps, the result is saved here and reused for every future ride on that same
 // route — same client, any staff member, any device, any day. This is what actually makes
@@ -33388,10 +33388,10 @@ async function saveClientOwners(key){
     await storageSet('kat:clientOwners', clientOwners);
   }catch(e){ _swallowLog("storageSetOne",e); }
 }
-async function loadClientOwners(){ try{ const d=await storageGet('kat:clientOwners'); if(d && typeof d==='object') clientOwners=d; }catch(e){} }
+async function loadClientOwners(){ try{ const d=await storageGet('kat:clientOwners'); if(d && typeof d==='object') clientOwners=d; }catch(e){ _swallowLog("load:kat:clientOwners",e); } }
 
 async function saveLockedMileage(){ try{ await storageSet('kat:lockedMileage', lockedMileage); }catch(e){ _swallowLog("storageSet",e); } }
-async function loadLockedMileage(){ try{ const d=await storageGet('kat:lockedMileage'); if(d && typeof d==='object') lockedMileage=d; }catch(e){} }
+async function loadLockedMileage(){ try{ const d=await storageGet('kat:lockedMileage'); if(d && typeof d==='object') lockedMileage=d; }catch(e){ _swallowLog("load:kat:lockedMileage",e); } }
 // Returns {meters, seconds} for a route if it's already locked in, or null if this route
 // has never been looked up before (or was reset via forceRecalcMileage).
 function getLockedRoute(origin, dest){
@@ -33408,7 +33408,7 @@ function setLockedRoute(origin, dest, meters, seconds){
     const key=_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'});
     lockedMileage[key]={ meters:meters, seconds:seconds||0, ts:Date.now() };
     saveLockedMileage();
-  }catch(e){}
+  }catch(e){ _swallowLog("saveLockedMileage",e); }
 }
 // Clears the lock for one route so the next lookup forces a fresh Google call — for the
 // rare case an address changes or a client moves. Not exposed as a list anywhere; it's a
@@ -33418,7 +33418,7 @@ function clearLockedRoute(origin, dest){
     const key=_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'});
     delete lockedMileage[key];
     saveLockedMileage();
-  }catch(e){}
+  }catch(e){ _swallowLog("saveLockedMileage",e); }
 }
 
 function getCautiousMatches(name,phone){
@@ -34033,7 +34033,7 @@ registerAdminAction('driver_add', async function(rec){
       // Same reasoning as the other two photo-write sites: keeps whoever's adding this driver
       // from having their OWN device's v802 cache serve a "no photo yet" stale result back for
       // this brand-new name, before the 24h window would otherwise catch up.
-      try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(name, _newDriverPhotoToStore); }catch(e){}
+      try{ if(typeof _writeDriverPhotoOverrideCacheEntry==='function') _writeDriverPhotoOverrideCacheEntry(name, _newDriverPhotoToStore); }catch(e){ _swallowLog("_writeDriverPhotoOverrideCacheEntry",e); }
     }
   }catch(e){ console.warn('add driver save',e); }
   _sortRosterAlpha(); try{ buildUserChips(); }catch(e){}
@@ -34239,9 +34239,9 @@ async function submitEditClient(oldName){
     // 2) keep status flags attached to the same person across the rename
     _renameClientFlags(oldKey, newName);
     if(clientTerminalPrefs[oldKey]!=null){ clientTerminalPrefs[newKey]=clientTerminalPrefs[oldKey]; delete clientTerminalPrefs[oldKey]; }
-    try{ await saveDeceasedClients(); }catch(_e){}
+    try{ await saveDeceasedClients(); }catch(_e){ _swallowLog("saveDeceasedClients",_e); }
     try{ await storageSetArray('kat:hiddenClients',hiddenClients); }catch(_e){ _swallowLog("storageSetArray",_e); }
-    try{ await saveCautiousList(); }catch(_e){}
+    try{ await saveCautiousList(); }catch(_e){ _swallowLog("saveCautiousList",_e); }
     try{ await saveClientTerminalPrefs(); }catch(_e){ _swallowLog("saveClientTerminalPrefs",_e); }
   }
 
@@ -34435,9 +34435,9 @@ let kmPaymentLog = [];     // [{ at, amount, count }]
 // taps "Not received", same escape hatch _feeUndoRide already gives the fee system.
 let dispatchInvoices = {}; // { invoiceId: {...} }
 async function saveDispatchInvoices(){ try{ await storageSet('kat:dispatchInvoices', dispatchInvoices); }catch(e){ _swallowLog("storageSet",e); } }
-async function loadDispatchInvoices(){ try{ const d=await storageGet('kat:dispatchInvoices'); if(d && typeof d==='object') dispatchInvoices=d; }catch(e){} }
+async function loadDispatchInvoices(){ try{ const d=await storageGet('kat:dispatchInvoices'); if(d && typeof d==='object') dispatchInvoices=d; }catch(e){ _swallowLog("load:kat:dispatchInvoices",e); } }
 async function saveKmData(){ try{ await storageSet('kat:kmPay', { settings:kmPaySettings, settled:kmSettledRides, excluded:kmExcludedRides, included:kmIncludedRides, log:kmPaymentLog }); }catch(e){ _swallowLog("storageSet",e); } }
-async function loadKmData(){ try{ const d=await storageGet('kat:kmPay'); if(d){ if(d.settings) kmPaySettings=Object.assign({mode:'flat',flat:5,pct:10}, d.settings); if(d.settled) kmSettledRides=d.settled||{}; if(d.excluded) kmExcludedRides=d.excluded||{}; kmIncludedRides=d.included||{}; if(d.log) kmPaymentLog=d.log||[]; } }catch(e){} }
+async function loadKmData(){ try{ const d=await storageGet('kat:kmPay'); if(d){ if(d.settings) kmPaySettings=Object.assign({mode:'flat',flat:5,pct:10}, d.settings); if(d.settled) kmSettledRides=d.settled||{}; if(d.excluded) kmExcludedRides=d.excluded||{}; kmIncludedRides=d.included||{}; if(d.log) kmPaymentLog=d.log||[]; } }catch(e){ _swallowLog("load:kat:kmPay",e); } }
 
 function kmVisible(){ return KM_PAY_ENABLED && currentUser && (currentUser.name==='Kat' || currentUser.name==='Morgan'); }
 function kmIsKat(){ return !!(currentUser && currentUser.name==='Kat'); }
@@ -34499,7 +34499,7 @@ async function kmToggleExclude(rideId){
   var _k=rideId; var r=_rideById(rideId); if(r) _k=r.id;
   if(kmSettledRides[_k]){ showToast('Already paid \u2014 can\u2019t change'); kmRenderReport(); return; }
   if(kmExcludedRides[_k]) delete kmExcludedRides[_k]; else kmExcludedRides[_k]=true;
-  try{ await saveKmData(); }catch(e){}
+  try{ await saveKmData(); }catch(e){ _swallowLog("saveKmData",e); }
   kmRenderReport(); renderKmPayCard();
 }
 // Marks ONE ride as already paid, independent of the bulk Venmo/Mark-paid flow (which settles
@@ -34512,7 +34512,7 @@ async function kmMarkRidePaid(rideId){
   if(kmSettledRides[_k]) return;
   if(kmExcludedRides[_k]) delete kmExcludedRides[_k]; // being marked paid implies it should count
   kmSettledRides[_k]=true;
-  try{ await saveKmData(); }catch(e){}
+  try{ await saveKmData(); }catch(e){ _swallowLog("saveKmData",e); }
   kmRenderReport(); renderKmPayCard();
   showToast('\u2713 Marked paid');
 }
@@ -35128,7 +35128,7 @@ function _bioThisDeviceHas(user){ var dk=getDeviceKey(); return _bioEntries(user
 function _bioAnyOnThisDevice(){ var dk=getDeviceKey(); return Object.keys(biometricCreds||{}).some(function(u){ return _bioEntries(u).some(function(e){ return e.dev===dk; }); }); }
 async function loadBiometricCreds(){
   var fromCloud=null, fromLocal=null;
-  try{ fromCloud = await storageGet('kat:biometricCreds'); }catch(e){}
+  try{ fromCloud = await storageGet('kat:biometricCreds'); }catch(e){ _swallowLog("load:kat:biometricCreds",e); }
   try{ var raw=localStorage.getItem('nda_biometric_creds'); fromLocal = raw?JSON.parse(raw):null; }catch(e){}
   biometricCreds = (fromCloud && typeof fromCloud==='object') ? fromCloud : {};
   // Fold in any LEGACY device-local creds (plain strings / no device tag) as belonging to
@@ -35147,7 +35147,7 @@ async function loadBiometricCreds(){
         if(!_bioEntries(u).some(function(x){ return x.id===id; })){ biometricCreds[u].push({ id:id, dev:dk }); changed=true; }
       });
     });
-    if(changed){ try{ await saveBiometricCreds(); }catch(e){} }
+    if(changed){ try{ await saveBiometricCreds(); }catch(e){ _swallowLog("saveBiometricCreds",e); } }
   }
   refreshBiometricButton();
 }
@@ -37202,7 +37202,7 @@ async function generateYearEndPL(){
   const dName = myName;
   if(!dName){ showToast('Could not determine driver','error'); return; }
   // v1261: a year always reaches back past the 60-day window - this report must include archived rides.
-  if(_historyPending()){ try{ showToast('Loading ride history\u2026'); }catch(e){} try{ await ensureHistoryLoaded(); }catch(e){} }
+  if(_historyPending()){ try{ showToast('Loading ride history\u2026'); }catch(e){} try{ await ensureHistoryLoaded(); }catch(e){ _swallowLog("ensureHistoryLoaded",e); } }
 
   const defYear = nowET().getFullYear();
   const year = parseInt(await askPrompt('Year for the P&L / tax summary:', defYear, {inputmode:'numeric', title:'Tax year'})) || defYear;
@@ -38233,12 +38233,12 @@ function enterApp(){
   // for exactly this "wait until the real data has actually arrived" purpose.
   (async function(){
     try{ if(window._dataFreshPromise) await window._dataFreshPromise; }catch(e){}
-    try{ if(typeof syncPublicDriverDirectory==='function') syncPublicDriverDirectory(getMyDriverName()); }catch(e){}
+    try{ if(typeof syncPublicDriverDirectory==='function') syncPublicDriverDirectory(getMyDriverName()); }catch(e){ _swallowLog("syncPublicDriverDirectory",e); }
     // Name any crashes logged before this person signed in, and if their phone is blocking storage, tell
     // them why they keep getting logged out and how to fix it (v1219).
     try{ _nameEarlyCrashes(); }catch(e){}
     try{ setTimeout(_pruneCrashLog, 8000); }catch(e){}   // v1328
-    try{ setTimeout(function(){ if(_storageBlocked()) _showStorageBlockedHelp(); }, 1500); }catch(e){}
+    try{ setTimeout(function(){ if(_storageBlocked()) _showStorageBlockedHelp(); }, 1500); }catch(e){ _swallowLog("_storageBlocked",e); }
     // An open can finish before anyone is logged in, leaving no name to file its timings under - so
     // report again once we know who this is (v1216).
     try{ setTimeout(function(){ if(typeof _uploadOpenTimes==='function') _uploadOpenTimes(); }, 3000); }catch(e){}
@@ -38430,9 +38430,9 @@ async function repairImportedClients(){
   if(contactFixed||doNames) await saveImportedClients();
   if(doNames){
     if(await saveRides()) _renamedIds.forEach(function(id){ window._pendingUnsavedRideIds.delete(id); });
-    try{ await saveDeceasedClients(); }catch(e){}
+    try{ await saveDeceasedClients(); }catch(e){ _swallowLog("saveDeceasedClients",e); }
     try{ await storageSetArray('kat:hiddenClients',hiddenClients); }catch(e){ _swallowLog("storageSetArray",e); }
-    try{ await saveCautiousList(); }catch(e){}
+    try{ await saveCautiousList(); }catch(e){ _swallowLog("saveCautiousList",e); }
     try{ await saveClientOwners(); }catch(e){ _swallowLog("saveClientOwners",e); }
   }
   if(contactFixed||doNames) renderClients();
@@ -38759,7 +38759,7 @@ function _resolveClientOwner(which){
     const dd=document.getElementById('qa-driver');
     if(dd){ dd.value=owner; try{ if(typeof qaDriverChanged==='function') qaDriverChanged(); }catch(e){} }
     window._qaOwnerResolved=true;
-    try{ saveQuickAddRide(); }catch(e){}
+    try{ saveQuickAddRide(); }catch(e){ _swallowLog("saveQuickAddRide",e); }
   }
 }
 
@@ -39084,7 +39084,7 @@ async function showClientLifetime(name){
   var short=false;
   if(!_archiveIdxReady()){
     try{ showToast('Counting all rides\u2026'); }catch(e){}
-    try{ if(_historyPending()) await ensureHistoryLoaded(); }catch(e){}
+    try{ if(_historyPending()) await ensureHistoryLoaded(); }catch(e){ _swallowLog("ensureHistoryLoaded",e); }
     try{ short=_historyPending(); }catch(e){}
   }
   var db={}; try{ db=buildClientDB(window._clientsViewAs)||{}; }catch(e){}
@@ -39105,7 +39105,7 @@ async function showClientLifetime(name){
 }
 function renderClients(){
   // v1462: if an archive exists from before the client index did, load it once so those clients show (an admin's load also builds the index).
-  try{ if(!_archiveIdxReady() && _historyPending() && !window._bgLoadPending) ensureHistoryLoaded(); }catch(e){}
+  try{ if(!_archiveIdxReady() && _historyPending() && !window._bgLoadPending) ensureHistoryLoaded(); }catch(e){ _swallowLog("ensureHistoryLoaded",e); }
   // v1461: the Clients page never reads the older-rides archive. Ride counts and Total billed on each row are for the CURRENT YEAR only (they
   // start over every January 1, Eastern time); a client's lifetime numbers are in the client's ... menu (Lifetime rides), which loads the archive
   // only when that is tapped. (v1460's delayed background read is gone.) Cancelled rides are not counted or billed; a cancellation fee is billed.
@@ -41083,6 +41083,32 @@ function _stuckBookingRequests(){
   Object.keys(reqs).forEach(function(id){ var r=reqs[id]; if(r && r.status==='pending' && r.submittedAt && now-r.submittedAt>=30*60000 && now-r.submittedAt<7*86400000) out.push({id:id, r:r, mins:Math.round((now-r.submittedAt)/60000)}); });
   return out.sort(function(a,b){ return b.mins-a.mins; });
 }
+// v1480 (B10): the booking-push Cloud Functions now write what happened to nda/kat/pushResults/<requestId>
+// ({stage, to, sent, devices, detail, at}). Read for the few requests shown on the admin "waiting 30+ minutes" card.
+// A failed read returns undefined (nothing shown); a missing record returns null (function not deployed or the push never started).
+window._pushResCache = window._pushResCache || {};
+async function _loadPushResult(id){
+  var c = window._pushResCache[id]; if(c && Date.now()-c.t < 120000) return c.v;
+  var v; try{
+    if(!fbDB) return undefined;
+    var s = await Promise.race([ fbRef('nda/kat/pushResults/'+id).once('value'), new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('timeout')); }, 6000); }) ]);
+    v = s && s.exists && s.exists() ? s.val() : null;
+  }catch(e){ return undefined; }
+  window._pushResCache[id] = { t:Date.now(), v:v }; return v;
+}
+function _pushResultText(res){
+  if(res===undefined) return '';
+  if(res===null) return 'no push record';
+  var st = res.stage, to = res.to ? ' ('+res.to+')' : '';
+  if(st==='sent') return 'push delivered to '+(res.sent||0)+' of '+(res.devices||0)+' device'+((res.devices||0)===1?'':'s')+to;
+  if(st==='queued') return 'push queued, not sent yet'+to;
+  if(st==='no-token') return 'push NOT sent: no device registered'+to;
+  if(st==='no-driver') return 'push NOT sent: login '+(res.login||'?')+' is not linked to a driver';
+  if(st==='not-delivered') return 'push sent but no device accepted it'+to;
+  if(st==='send-failed') return 'push FAILED to send'+(res.detail?' ('+res.detail+')':'');
+  if(st==='queue-failed') return 'push FAILED to queue';
+  return 'push: '+st;
+}
 async function renderDashPushHealth(){
   var box=document.getElementById('dash-push-health'); if(!box) return;
   var html='';
@@ -41097,8 +41123,9 @@ async function renderDashPushHealth(){
     if(isAdmin()){
       var st=_stuckBookingRequests();
       if(st.length){
+        try{ var _pr = await Promise.all(st.slice(0,4).map(function(x){ return _loadPushResult(x.id); })); st.slice(0,4).forEach(function(x,i){ x.pushText = _pushResultText(_pr[i]); }); }catch(e){}
         html+='<div style="background:#fff1f2;border:1.5px solid #fda4af;border-radius:12px;padding:.9rem 1rem;"><div style="font-weight:800;color:#9f1239;margin-bottom:.25rem;">⏳ Booking request'+(st.length===1?'':'s')+' waiting '+(st.length===1?'':'(')+'30+ minutes'+(st.length===1?'':')')+'</div><div style="font-size:.85rem;color:#881337;line-height:1.5;">'
-          + st.slice(0,4).map(function(x){ var n=x.mins>=120?Math.round(x.mins/60)+' h':x.mins+' min'; return escHtml((x.r.clientName||'A client')+' → '+(x.r.loginName||'a driver')+' · waiting '+n+(x.r.date?' · ride date '+x.r.date:'')); }).join('<br>')
+          + st.slice(0,4).map(function(x){ var n=x.mins>=120?Math.round(x.mins/60)+' h':x.mins+' min'; return escHtml((x.r.clientName||'A client')+' → '+(x.r.loginName||'a driver')+' · waiting '+n+(x.r.date?' · ride date '+x.r.date:'')+(x.pushText?' · '+x.pushText:'')); }).join('<br>')
           + (st.length>4?'<br>+ '+(st.length-4)+' more':'')
           + '</div><div style="font-size:.78rem;color:#9f1239;margin-top:.35rem;">The driver’s phone picks a request up when the app is opened. Ask them to open it, or contact the client.</div></div>';
       }
@@ -41398,7 +41425,7 @@ async function _fetchDriverPhotoOverride(name){
       const val = snap.exists() ? snap.val() : null;
       _writeDriverPhotoOverrideCacheEntry(name, val);
       return val;
-    }catch(e){}
+    }catch(e){ _swallowLog("_writeDriverPhotoOverrideCacheEntry",e); }
   }
   // Offline fallback: if a full overrides object was ever cached locally by some other path,
   // use it - best-effort only, same shape as storageGet's own offline fallback elsewhere.
