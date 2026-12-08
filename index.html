@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191477">
+<meta name="version" content="202608191478">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -6623,8 +6623,14 @@ function _buildArchiveClientIndex(list){
     if(y){ var yy = b.y[y] || (b.y[y]=[0,0]); yy[0]+=n; yy[1]+=bill; }
   });
   Object.keys(idx).forEach(function(k){ Object.keys(idx[k].by).forEach(function(u){ var b=idx[k].by[u]; b.a[1]=Math.round(b.a[1]*100)/100; Object.keys(b.y).forEach(function(y){ b.y[y][1]=Math.round(b.y[y][1]*100)/100; }); }); });
-  return idx;
+  // v1478: Firebase refuses keys containing . $ # [ ] / (or an empty key). Client names ("Mr. Smith", "J.R. Lee") and an empty creator broke the whole index write,
+  // so every archive attempt stopped with "Couldn't save the client index". Keys are now encoded (%XX) and decoded again when read (_fbKeyDec).
+  var out = {};
+  Object.keys(idx).forEach(function(k){ var e = idx[k], by = {}; Object.keys(e.by).forEach(function(u){ by[_fbKeyEnc(u)] = e.by[u]; }); e.by = by; out[_fbKeyEnc(k)] = e; });
+  return out;
 }
+function _fbKeyEnc(s){ s = String(s==null?'':s); if(!s) return '%00'; return s.replace(/[%.$#\[\]\/\u0000-\u001f\u007f]/g, function(c){ var x = c.charCodeAt(0).toString(16).toUpperCase(); return '%' + (x.length<2?'0':'') + x; }); }
+function _fbKeyDec(s){ s = String(s); if(s==='%00') return ''; return s.replace(/%([0-9A-F]{2})/g, function(_, x){ return String.fromCharCode(parseInt(x,16)); }); }
 // Is the index in step with the archive? No archive marker with rides in it = nothing to index. Otherwise the marker must say the index was built.
 function _archiveIdxReady(){
   try{
@@ -38541,10 +38547,11 @@ function buildClientDB(forDriver){
   // driver (or the linked partner) created the archived rides, or owns the client.
   try{
     const _ac = archiveClients || {};
-    Object.keys(_ac).forEach(k=>{
-      const a=_ac[k]; if(!a || !a.n || _isGroupDriverName(a.n)) return;
+    Object.keys(_ac).forEach(k0=>{
+      const k=_fbKeyDec(k0);
+      const a=_ac[k0]; if(!a || !a.n || _isGroupDriverName(a.n)) return;
       const owned = !!(forDriver && clientOwners && clientOwners[k]===forDriver);
-      const us = Object.keys(a.by||{}).filter(u=>{ if(!forDriver || owned) return true; const o=_loginToDriver(u); return o===forDriver || o===_linkedPartner; });
+      const us = Object.keys(a.by||{}).filter(u=>{ if(!forDriver || owned) return true; const o=_loginToDriver(_fbKeyDec(u)); return o===forDriver || o===_linkedPartner; });
       if(!us.length) return;
       const e = db[k] || ensure(k, a.n);
       (a.ph||[]).forEach(x=>addPhoneUnique(e.phones, x, ''));
@@ -38555,7 +38562,7 @@ function buildClientDB(forDriver){
       const t={ n:0, b:0, y:{}, yu:{}, first:a.first||'' };
       us.forEach(u=>{
         const b=a.by[u]||{}; if(b.a){ t.n+=b.a[0]||0; t.b+=b.a[1]||0; }
-        Object.keys(b.y||{}).forEach(y=>{ const v=b.y[y]; (t.y[y]=t.y[y]||[0,0]); t.y[y][0]+=v[0]||0; t.y[y][1]+=v[1]||0; (t.yu[y]=t.yu[y]||{}); t.yu[y][u]=(t.yu[y][u]||0)+(v[0]||0); });
+        Object.keys(b.y||{}).forEach(y=>{ const v=b.y[y]; (t.y[y]=t.y[y]||[0,0]); t.y[y][0]+=v[0]||0; t.y[y][1]+=v[1]||0; (t.yu[y]=t.yu[y]||{}); const du=_fbKeyDec(u); t.yu[y][du]=(t.yu[y][du]||0)+(v[0]||0); });
       });
       e._arch=t;
     });
