@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191482">
+<meta name="version" content="202608191484">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -31380,7 +31380,7 @@ function renderAvailCalendar(driverName){
 // app uses to add the surcharge (holidayDatesList / christmasDatesList / surcharge()), for the current year and the next two, as { 'YYYY-MM-DD': {n:name, a:amount} }.
 // Left out (null) when this driver has automatic holiday surcharges switched off, so their link never promises a charge they do not add.
 function _holidayNameFor(y, mmdd){
-  var fixed={'01-01':"New Year's Day",'12-31':"New Year's Eve",'07-04':'Independence Day','12-25':'Christmas Day','12-24':'Christmas Eve','12-23':'the Christmas holiday','12-26':'the Christmas holiday'};
+  var fixed={'01-01':"New Year's Day",'12-31':"New Year's Eve",'07-04':'Independence Day','12-25':'Christmas Day','12-24':'Christmas Eve','12-23':'during the Christmas surcharge window','12-26':'during the Christmas surcharge window'};
   if(fixed[mmdd]) return fixed[mmdd];
   try{
     if(mmdd===_mmdd(_easterDate(y))) return 'Easter';
@@ -31399,15 +31399,17 @@ function _holidayNameFor(y, mmdd){
 }
 function _holidayInfoForDirectory(dName){
   try{
-    if(dName && driverAutoOffFor(dName,'holiday')) return null;
+    // Only dates this driver's app really adds automatically (Auto-add surcharges: Holiday / Christmas switches): a switch that is off means no notice for those days.
+    var hOn=!(dName && driverAutoOffFor(dName,'holiday')), cOn=!(dName && driverAutoOffFor(dName,'christmas'));
+    if(!hOn && !cOn) return null;
     var hA=surcharge('holiday'), cA=surcharge('christmas');
     var y0=nowET().getFullYear(), days={}, xm=christmasDatesList();
     for(var y=y0; y<=y0+2; y++){
       var seen={};
       holidayDatesList(y).concat(xm).forEach(function(mm){
         if(!mm || seen[mm] || !/^\d\d-\d\d$/.test(mm)) return; seen[mm]=1;
-        var amt=(xm.indexOf(mm)!==-1) ? cA : hA;
-        if(isFinite(amt) && amt>0) days[y+'-'+mm]={ n:_holidayNameFor(y,mm), a:amt };
+        var isX=(xm.indexOf(mm)!==-1), amt=isX ? cA : hA;
+        if((isX ? cOn : hOn) && isFinite(amt) && amt>0) days[y+'-'+mm]={ n:_holidayNameFor(y,mm), a:amt };
       });
     }
     return Object.keys(days).length ? { days:days, at:Date.now() } : null;
@@ -35910,6 +35912,7 @@ async function toggleAutoSurcharge(driverName, type){
   await saveDriverSettings(driverName);
   if(typeof renderMyProfileCard==='function') renderMyProfileCard();
   var human={premium:'Premium hours',traffic:'Traffic',holiday:'Holiday',christmas:'Christmas',fuel:'Fuel'}[type]||type;
+  if(type==='holiday' || type==='christmas'){ try{ syncPublicDriverDirectory(driverName); }catch(e){ _swallowLog('holidayInfo-sync',e); } }   // v1484: the booking link's holiday notice follows this switch
   showToast(ds.autoOff[type]?(human+' auto-add OFF \u2014 you can still add it manually'):(human+' auto-add ON'));
 }
 async function togglePaymentMethod(driverName, method){
