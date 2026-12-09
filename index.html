@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191481">
+<meta name="version" content="202608191482">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -31376,6 +31376,43 @@ function renderAvailCalendar(driverName){
 // DRIVER_PROFILES object has phone numbers, home addresses, gas prices - none of that belongs
 // anywhere a public, no-login page can read. This is the ONLY driver data the booking page
 // is allowed to see, kept in a completely separate Firebase location for exactly that reason.
+// v1482: what the booking link shows a client who picks a holiday date ("holiday surcharge of $30 applies"). Built from the SAME rules and amounts the
+// app uses to add the surcharge (holidayDatesList / christmasDatesList / surcharge()), for the current year and the next two, as { 'YYYY-MM-DD': {n:name, a:amount} }.
+// Left out (null) when this driver has automatic holiday surcharges switched off, so their link never promises a charge they do not add.
+function _holidayNameFor(y, mmdd){
+  var fixed={'01-01':"New Year's Day",'12-31':"New Year's Eve",'07-04':'Independence Day','12-25':'Christmas Day','12-24':'Christmas Eve','12-23':'the Christmas holiday','12-26':'the Christmas holiday'};
+  if(fixed[mmdd]) return fixed[mmdd];
+  try{
+    if(mmdd===_mmdd(_easterDate(y))) return 'Easter';
+    var m2=_nthWeekday(y,5,0,2); if(m2 && mmdd===_mmdd(m2)) return "Mother's Day";
+    var mem=_lastWeekday(y,5,1); if(mem && mmdd===_mmdd(mem)) return 'Memorial Day';
+    var f3=_nthWeekday(y,6,0,3); if(f3 && mmdd===_mmdd(f3)) return "Father's Day";
+    var lab=_nthWeekday(y,9,1,1); if(lab && mmdd===_mmdd(lab)) return 'Labor Day';
+    var th=_nthWeekday(y,11,4,4);
+    if(th){
+      if(mmdd===_mmdd(th)) return 'Thanksgiving';
+      var before=new Date(th); before.setDate(before.getDate()-1); if(mmdd===_mmdd(before)) return 'the day before Thanksgiving';
+      for(var off=1; off<=3; off++){ var d=new Date(th); d.setDate(d.getDate()+off); if(mmdd===_mmdd(d)) return 'Thanksgiving weekend'; }
+    }
+  }catch(e){}
+  return 'a holiday';
+}
+function _holidayInfoForDirectory(dName){
+  try{
+    if(dName && driverAutoOffFor(dName,'holiday')) return null;
+    var hA=surcharge('holiday'), cA=surcharge('christmas');
+    var y0=nowET().getFullYear(), days={}, xm=christmasDatesList();
+    for(var y=y0; y<=y0+2; y++){
+      var seen={};
+      holidayDatesList(y).concat(xm).forEach(function(mm){
+        if(!mm || seen[mm] || !/^\d\d-\d\d$/.test(mm)) return; seen[mm]=1;
+        var amt=(xm.indexOf(mm)!==-1) ? cA : hA;
+        if(isFinite(amt) && amt>0) days[y+'-'+mm]={ n:_holidayNameFor(y,mm), a:amt };
+      });
+    }
+    return Object.keys(days).length ? { days:days, at:Date.now() } : null;
+  }catch(e){ console.warn('holidayInfo', e); return null; }
+}
 async function syncPublicDriverDirectory(dName){
   if(!dName) return;
   if(!bookingLinkEligible(dName)) return; // not eligible - nothing to publish
@@ -31389,6 +31426,7 @@ async function syncPublicDriverDirectory(dName){
     logoAccentColor: prof.logoAccentColor || '',
     extraStopFee: extraStopFee()   // v1354: shown on the booking form next to "Add another pickup"
   };
+  try{ var _hi=_holidayInfoForDirectory(dName); if(_hi) entry.holidayInfo=_hi; }catch(e){ _swallowLog('holidayInfo',e); }   // v1482: the booking page warns about holiday dates
   // A driver who works ON BEHALF of another (PROXY_MAP - Morgan for Kat) brands their booking links
   // as that owner (v1213). Reported: a link Morgan sent one of Kat's clients showed Morgan's logo and
   // "Your driver: Morgan Newton". Morgan has no clients of her own; every client she books for is Kat's,

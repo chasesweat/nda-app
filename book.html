@@ -1221,6 +1221,42 @@ function _confirmSummary(rows, isQuote){
     document.getElementById('_cs-no').onclick  = function(){ close(false); };
   });
 }
+// v1482: holiday surcharge notice. The driver's app publishes the holiday dates and amounts it actually charges (holidayInfo.days in the directory entry,
+// { 'YYYY-MM-DD': {n:name, a:amount} }). When a client picks one of those days they must acknowledge the surcharge before going on; "Choose a different
+// date" clears the field instead. Nothing published (older app build, or the driver has holiday surcharges off) means no notice, never a guessed one.
+var _holidayAcked = {};   // 'YYYY-MM-DD' -> true once acknowledged this visit
+function _holidayFor(d){ try{ var h=driverInfo && driverInfo.holidayInfo && driverInfo.holidayInfo.days; var x=h && d && h[d]; return (x && isFinite(parseFloat(x.a)) && parseFloat(x.a)>0) ? x : null; }catch(e){ return null; } }
+function _money(a){ a=parseFloat(a); return '$'+(Math.round(a*100)%100===0 ? a.toFixed(0) : a.toFixed(2)); }
+function _holidayAsk(date, h){
+  return new Promise(function(resolve){
+    var ov=document.createElement('div'); ov.id='holiday-notice';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(26,13,46,.65);z-index:10000;display:flex;align-items:center;justify-content:center;padding:1.25rem;';
+    ov.innerHTML='<div role="alertdialog" aria-modal="true" aria-labelledby="hn-t" style="background:var(--white);border-radius:18px;max-width:380px;width:100%;padding:1.4rem 1.25rem;box-shadow:0 24px 60px rgba(0,0,0,.35);">'
+      +'<div id="hn-t" style="font-size:1.05rem;font-weight:800;color:var(--black);margin-bottom:.5rem;">\ud83d\udcc5 Holiday surcharge</div>'
+      +'<div style="font-size:.92rem;color:var(--black);line-height:1.5;margin-bottom:1rem;"><b>'+esc(_prettyDate(date))+'</b> is '+esc(h.n||'a holiday')+', so a holiday surcharge of <b>'+esc(_money(h.a))+'</b> applies to a ride on this date. Your driver will include it when confirming your price.</div>'
+      +'<button type="button" id="hn-yes" class="btn-primary" style="margin-top:0;">I understand \u2014 keep this date</button>'
+      +'<button type="button" id="hn-no" class="btn-ghost" style="margin-top:.4rem;">Choose a different date</button></div>';
+    document.body.appendChild(ov);
+    var close=function(a){ if(ov.parentNode) ov.parentNode.removeChild(ov); resolve(a); };
+    document.getElementById('hn-yes').onclick=function(){ close(true); };
+    document.getElementById('hn-no').onclick=function(){ close(false); };
+    try{ document.getElementById('hn-yes').focus(); }catch(e){}
+  });
+}
+// Checks one date field; returns true when the date is fine to keep (not a holiday, or acknowledged). A declined date is cleared.
+async function _holidayCheck(id){
+  var el=document.getElementById(id); if(!el || !el.value) return true;
+  var d=el.value, h=_holidayFor(d); if(!h || _holidayAcked[d]) return true;
+  if(await _holidayAsk(d,h)){ _holidayAcked[d]=true; return true; }
+  el.value=''; try{ el.dispatchEvent(new Event('change',{bubbles:true})); el.focus(); }catch(e){}
+  return false;
+}
+document.addEventListener('change', function(e){ if(e.target && (e.target.id==='f-date' || e.target.id==='f-rt-date') && e.target.value) _holidayCheck(e.target.id); });
+function _holidayAckRecord(dates){
+  var out=[]; var seen={};
+  dates.forEach(function(d){ var h=_holidayFor(d); if(h && d && !seen[d] && _holidayAcked[d]){ seen[d]=1; out.push({ date:d, name:h.n||'', amount:parseFloat(h.a) }); } });
+  return out;
+}
 var _TRIP_NAMES = {'ONE WAY':'One way','ROUND TRIP':'Round trip','AP RUN':'To the airport','AP PICK UP':'From the airport','AP ROUND TRIP':'Airport round trip'};
 function _prettyDate(d){ try{ var x=new Date(d+'T12:00:00'); return isNaN(x)?d:x.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'}); }catch(e){ return d; } }
 function _confirmAddressOverlay(address, fieldLabel){
@@ -1530,6 +1566,11 @@ async function submitRequest(){
                          terminal:terminal, vehicle:vehicle, pax:pax, flight:flight, rtDate:rtDate, rtTime:rtTime, rtFlight:rtFlight, rtTerminal:rtTerminal })) return;
   document.getElementById('form-error').style.display = 'none';
 
+  // v1482: a holiday date has to be acknowledged before sending (covers a date typed or restored without the pop-up having shown).
+  if(!(await _holidayCheck('f-date'))) { showFormError('Please choose a different date, or acknowledge the holiday surcharge.'); return; }
+  if(isRet && !(await _holidayCheck('f-rt-date'))) { showFormError('Please choose a different return date, or acknowledge the holiday surcharge.'); return; }
+  const holidayAck = _holidayAckRecord([date, isRet ? rtDate : '']);
+
   // Established client (has a token) typed something that doesn't match any of their saved
   // addresses - ask before saving anything, and only save what they actually confirm. Never
   // writes to their saved addresses directly from this page; the answer just rides along on
@@ -1618,6 +1659,7 @@ async function submitRequest(){
     xxlMayBeNeeded: pax>XXL_PAX_OVER,
     waitRequested: _waitHours()>0,
     waitHours: _waitHours(),
+    holidayAck: holidayAck,   // v1482: holiday dates the client acknowledged (date, name, amount)
     rtFirstLeg: (tripType==='AP ROUND TRIP') ? _apFirstLeg(date, time, rtDate, rtTime) : '',
     notes: _forOther
       ? ('Booked by '+name+(relation?(' ('+relation+')'):'')+' \u00b7 '+phone+(notes?('\n'+notes):''))
@@ -1637,11 +1679,12 @@ async function submitRequest(){
       // sent once more without them, with what they said folded into the notes so the driver still sees it.
       console.warn('Submit failed, retrying without the newer fields:', e1 && (e1.code||e1.message));
       var slim = Object.assign({}, record);
-      ['rtDestination','xxlMayBeNeeded','waitRequested','waitHours','rtFirstLeg','stops'].forEach(function(k){ delete slim[k]; });
+      ['rtDestination','xxlMayBeNeeded','waitRequested','waitHours','rtFirstLeg','stops','holidayAck'].forEach(function(k){ delete slim[k]; });
       var extra = [];
       if(record.rtDestination) extra.push('Return trip goes to: '+record.rtDestination);
       if(record.waitRequested) extra.push('Driver to wait about '+record.waitHours+' hour'+(record.waitHours===1?'':'s'));
       if(record.xxlMayBeNeeded) extra.push('Group over '+XXL_PAX_OVER+' - may need an XXL');
+      if(record.holidayAck && record.holidayAck.length) extra.push('Acknowledged holiday surcharge: '+record.holidayAck.map(function(h){ return h.date+' ('+(h.name||'holiday')+', '+_money(h.amount)+')'; }).join('; '));
       if(extra.length) slim.notes = (slim.notes ? slim.notes+'\n' : '') + extra.join('\n');
       try{ await fbDB.ref('nda/kat/clientRequests').push(slim); }
       catch(e2){ e2.firstError = e1; throw e2; }
