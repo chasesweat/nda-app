@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191484">
+<meta name="version" content="202608191488">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -3255,6 +3255,23 @@ function _attachSlowWatch(coll, onChange, attachFullListener){
     });
   }catch(e){ try{ attachFullListener(); }catch(_e){ _swallowLog("attachFullListener",_e); } }
 }
+// v1488 (A5, step 1): the rides node can be stored two ways: the positional list used today (0,1,2...) or, later, one record per ride keyed by its id.
+// Every reader goes through this so both shapes give the same plain array of rides. For the keyed shape the order is each ride's `_pos` when it
+// has one, then its key, so the same data always gives the same order. Nothing writes the keyed shape yet.
+function _ridesListFrom(v){
+  if(!v) return [];
+  var out;
+  if(Array.isArray(v)) out = v;
+  else if(typeof v==='object'){
+    out = Object.keys(v).map(function(k){ return { k:k, r:v[k] }; })
+      .filter(function(x){ return x.r && typeof x.r==='object'; })
+      .sort(function(a,b){
+        var pa=(typeof a.r._pos==='number')?a.r._pos:1e15, pb=(typeof b.r._pos==='number')?b.r._pos:1e15;
+        return pa!==pb ? pa-pb : (a.k<b.k?-1:(a.k>b.k?1:0));
+      }).map(function(x){ return x.r; });
+  } else out = [];
+  return out.filter(function(r){ return r && r.id!=null; });
+}
 async function storageGet(key) {
   // Every array load records what was in it, so storageSetArray can later tell "I deleted this"
   // apart from "someone else added this" (v873). Done here rather than at each call site
@@ -3294,6 +3311,7 @@ async function storageGet(key) {
       if(snap.exists()){
         var _sv = snap.val();
         if(_slowCtx && _slowCtx.vok && _slowCtx.sv) _slowCachePut(key, _slowCtx.sv, _sv);   // v1466: keep it on the phone under the token read BEFORE this download
+        if(key==='kat:rides' && _sv && !Array.isArray(_sv)) _sv=_ridesListFrom(_sv);   // v1488: per-ride records read as a plain list
         return _seed(_sv);
       }
     } catch(e){
@@ -3319,7 +3337,7 @@ async function storageGet(key) {
   if(fbDB && _liveFailed) _noteStaleRead(key);
   try {
     const v = localStorage.getItem(key);
-    if(v) return _seed(JSON.parse(v));
+    if(v){ var _pv=JSON.parse(v); if(key==='kat:rides' && _pv && !Array.isArray(_pv)) _pv=_ridesListFrom(_pv); return _seed(_pv); }
   } catch(e) {}
   return null;
 }
@@ -3799,9 +3817,7 @@ function setupRealtimeListeners(){
     if(snap.exists()){
       const val = snap.val();
       // Firebase stores arrays as objects — convert back
-      var incoming;
-      if(Array.isArray(val)) incoming = val.filter(function(r){return r&&r.id!=null;});
-      else incoming = Object.values(val||{}).filter(function(r){return r&&r.id!=null;});
+      var incoming = _ridesListFrom(val);
       // Any ride with a save still pending (in-flight or previously failed) keeps its LOCAL,
       // already-correct version instead of being silently reverted by this snapshot, which
       // may well be the stale, pre-change data if that save hasn't actually landed yet.
@@ -5918,7 +5934,7 @@ async function _outboxServerIds(){
   try{
     var sn=await Promise.race([ fbRef('nda/kat/rides').once('value'), new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('timeout')); }, 10000); }) ]);
     var v=sn.val(), out={}; if(!v) return out;
-    (Array.isArray(v)?v:Object.values(v)).forEach(function(r){ if(r && r.id!=null) out[r.id]=1; });
+    _ridesListFrom(v).forEach(function(r){ out[r.id]=1; });
     return out;
   }catch(e){ return null; }
 }
@@ -6051,17 +6067,49 @@ function _gobRecord(path, base, mine){
   try{
     if(_GOB_SKIP.test(path)) return false;
     var mineC=JSON.parse(JSON.stringify(mine===undefined?null:mine));
-    if(JSON.stringify(mineC).length>90000){ try{ if(!window._gobBigLogged){ window._gobBigLogged=true; _logCrash('outbox-too-big', path+' is too large for the offline queue; it was not queued'); } }catch(_e){} return false; }          // photos/logos: too big for the phone-side queue
+    // v1485: a value over 90,000 characters (the imported client list, a driver's settings with logos and photos) no longer skips the queue: it waits in
+    // IndexedDB (nda-cache-db, key 'gobbig:<path>') with only a small stub in the localStorage list, so a save made with no signal is still kept and sent later.
+    var _len=JSON.stringify(mineC).length, _big=_len>_GOB_BIG;
+    if(_len>_GOB_MAX){ try{ if(!window._gobBigLogged){ window._gobBigLogged=true; _logCrash('outbox-too-big', path+' is too large for the offline queue ('+_len+' characters); it was not queued'); } }catch(_e){} return false; }
     var list=_gobList(), now=_syncNow(), who=''; try{ who=getMyDriverName()||(currentUser&&currentUser.name)||''; }catch(e){}
     var e=list.find(function(x){ return x.path===path; });
-    if(e){ e.mine=mineC; e.editedAt=now; e.by=who||e.by; }
-    else list.push({ path:path, base:(base===undefined?null:base), mine:mineC, editedAt:now, at:now, by:who });
-    if(list.length>60){ try{ _logCrash('outbox-overflow', 'offline queue held more than 60 changes; the oldest '+(list.length-60)+' were dropped'); showToast('\u26A0\uFE0F Too many changes are waiting to send - the oldest ones could not be kept. Get back online soon.','error'); }catch(_e){} list=list.slice(-60); }
+    var _base=(base===undefined?null:base);
+    if(e){ e.editedAt=now; e.by=who||e.by; if(_big){ if(!e.big){ _base=e.base; } else { var _ob=(window._gobBig||{})[path]; if(_ob) _base=_ob.base; } } else if(e.big){ _base=(((window._gobBig||{})[path])||{}).base; if(_base===undefined) _base=null; _gobBigDrop(path); } else { _base=e.base; } }
+    if(_big){
+      window._gobBig=window._gobBig||{}; window._gobBig[path]={ base:_base, mine:mineC };
+      _gobBigPersist(path);
+      var stub={ path:path, big:1, editedAt:now, at:(e&&e.at)||now, by:who||(e&&e.by)||'' };
+      if(e){ delete e.mine; delete e.base; e.big=1; } else list.push(stub);
+    } else if(e){ e.mine=mineC; e.base=_base; delete e.big; }
+    else list.push({ path:path, base:_base, mine:mineC, editedAt:now, at:now, by:who });
+    if(list.length>60){ try{ _logCrash('outbox-overflow', 'offline queue held more than 60 changes; the oldest '+(list.length-60)+' were dropped'); showToast('\u26A0\uFE0F Too many changes are waiting to send - the oldest ones could not be kept. Get back online soon.','error'); }catch(_e){} list.slice(0,list.length-60).forEach(function(x){ if(x.big) _gobBigDrop(x.path); }); list=list.slice(-60); }
     _gobStore(list); return true;
   }catch(e){ return false; }
 }
+var _GOB_BIG=90000, _GOB_MAX=4000000;   // v1485: above _GOB_BIG a waiting value goes to IndexedDB; above _GOB_MAX (4M characters) it is not queued at all
+function _gobBigPersist(path){
+  try{
+    var v=(window._gobBig||{})[path]; if(!v) return;
+    var js=JSON.stringify(v);
+    _idbCachePut('gobbig:'+path, js).catch(function(err){ try{ _swallowLog('gobbig-persist',err); if(!window._gobBigPersistLogged){ window._gobBigPersistLogged=true; _logCrash('outbox-big-not-saved', path+' is waiting in memory only (could not be saved on this phone): '+String((err&&err.message)||err).slice(0,80)); } }catch(_e){} });
+  }catch(e){ _swallowLog('gobbig-persist',e); }
+}
+function _gobBigDrop(path){
+  try{ if(window._gobBig) delete window._gobBig[path]; }catch(e){}
+  try{ _idbCacheOp('readwrite', function(st){ return st.delete('gobbig:'+path); }).catch(function(){}); }catch(e){}
+}
+// The waiting value for a big entry: this session's copy, else the phone's IndexedDB copy. null = gone (cleared storage), the entry is dropped by the caller.
+async function _gobBigGet(path){
+  try{
+    var m=(window._gobBig||{})[path]; if(m) return m;
+    var js=await Promise.race([ _idbCacheGet('gobbig:'+path), new Promise(function(r){ setTimeout(function(){ r('__timeout__'); }, 5000); }) ]);
+    if(js==='__timeout__') return undefined;      // not answered: keep the entry, try again later
+    if(!js) return null;                          // answered, nothing there: the copy is gone
+    var v=JSON.parse(js); window._gobBig=window._gobBig||{}; window._gobBig[path]=v; return v;
+  }catch(e){ return undefined; }
+}
 function _gobClear(paths){
-  try{ var set=new Set(paths), l=_gobList(), keep=l.filter(function(x){ return !set.has(x.path); }); if(keep.length!==l.length) _gobStore(keep); }catch(e){}
+  try{ var set=new Set(paths), l=_gobList(), keep=l.filter(function(x){ return !set.has(x.path); }); if(keep.length!==l.length) _gobStore(keep); l.forEach(function(x){ if(x.big && set.has(x.path)) _gobBigDrop(x.path); }); }catch(e){}
 }
 function _gMergeArr(srv, base, mine, path, conf){
   var K=function(it){ return _itemKey(it); };
@@ -6115,8 +6163,15 @@ async function _gobReplay(){
       // v1474 (B8): one entry that cannot be sent (a refused write, a read that never answers) used to abort the whole run: entries after it were never tried and entries before it were
       // left queued and re-sent every time. Each entry is now tried on its own; successes are cleared at once; a failing entry stays queued with a try count.
       try{
+        var _eb=e.base, _em=e.mine;
+        if(e.big){
+          var _bm=await _gobBigGet(e.path);
+          if(_bm===undefined) throw new Error('saved copy not readable yet');
+          if(_bm===null){ try{ _logCrash('outbox-big-lost', e.path+' was waiting to send but its saved copy is gone from this phone'); }catch(_e){} done.push(e.path); continue; }
+          _eb=_bm.base; _em=_bm.mine;
+        }
         var sn=await _wt(fbRef('nda/'+e.path).once('value'), 10000, 'read'), srv=sn.val(); if(srv===undefined) srv=null;
-        var conf=[], res=_gMerge(srv, e.base, e.mine, e.path, conf);
+        var conf=[], res=_gMerge(srv, _eb, _em, e.path, conf);
         if(!_eq(res,srv)){ await _wt(fbRef('nda/'+e.path).set(res), 15000, 'write'); merged++; _bumpDataVersionForPath(e.path); }
         if(conf.length) notes.push(e.path+': kept the newer version of '+conf.slice(0,4).join(', ')+(conf.length>4?' …':''));
         done.push(e.path);
@@ -6414,9 +6469,7 @@ async function _saveRidesInner(){
           _pushOk = true;
         }
         if(_srvVal){
-          const _srv = Array.isArray(_srvVal)
-            ? _srvVal.filter(function(r){ return r && r.id!=null; })
-            : Object.values(_srvVal).filter(function(r){ return r && r.id!=null; });
+          const _srv = _ridesListFrom(_srvVal);
           if(_hasPushCopy){
             const _srvById = {}; _srv.forEach(function(r){ _srvById[r.id]=r; });
             // Server's copy in place of each push copy; if the server has never had that ride (its
@@ -30838,6 +30891,13 @@ function _hoursRulesOn(prof, dateStr){
     return x.kind==='hours' && (x.repeat==='none' ? x.date===dateStr : _availRuleMatchesDate(x,dateStr));
   });
 }
+// v1486: a day marked "available this day only" (availExceptions) overrides STANDING blocks, but a block added for that exact date afterwards
+// (repeat 'none') must still count: before, it saved ("Hours blocked") and then was ignored and never drawn on the calendar.
+function _hoursRulesActiveOn(prof, dateStr){
+  var all=_hoursRulesOn(prof, dateStr), one=all.filter(function(x){ return x.repeat==='none'; });
+  if(one.length) return one;          // v1486 (Chase): hours set for THIS date replace the standing hours for that day
+  return (prof.availExceptions||[]).indexOf(dateStr)>-1 ? [] : all;
+}
 function _availRuleMatchesDate(rule, dateStr){
   if(!rule || !dateStr) return false;
   if(rule.repeat==='weekly'){
@@ -30866,6 +30926,14 @@ function driverAvailabilityStatus(driverName, dateStr, timeStr){
     return {available:false, reason:'Already booked on a private ride that day'};
   }
   const isException = (prof.availExceptions||[]).includes(dateStr);
+  if(isException && timeStr){
+    // v1486: a one-time hours block set for this exact date still applies on an excepted day
+    const _tp=(timeStr||'00:00').split(':').map(Number), _tm=(_tp[0]||0)*60+(_tp[1]||0);
+    for(const blk of _hoursRulesActiveOn(prof, dateStr)){
+      const _f=(blk.from||'00:00').split(':').map(Number), _t=(blk.to||'00:00').split(':').map(Number);
+      if(_tm>=(_f[0]||0)*60+(_f[1]||0) && _tm<(_t[0]||0)*60+(_t[1]||0)) return {available:false, reason:'Blocked '+fmtTime12(blk.from)+'\u2013'+fmtTime12(blk.to)+' that day'};
+    }
+  }
   if(!isException){
     const recurOff = rules.find(function(x){ return x.kind==='off' && x.repeat!=='none' && _availRuleMatchesDate(x, dateStr); });
     if(recurOff){
@@ -30877,10 +30945,7 @@ function driverAvailabilityStatus(driverName, dateStr, timeStr){
     if(timeStr){
       const parts=(timeStr||'00:00').split(':').map(Number);
       const tMins=(parts[0]||0)*60+(parts[1]||0);
-      for(const blk of rules){
-        if(blk.kind!=='hours') continue;
-        const matches = blk.repeat==='none' ? blk.date===dateStr : _availRuleMatchesDate(blk, dateStr);
-        if(!matches) continue;
+      for(const blk of _hoursRulesActiveOn(prof, dateStr)){
         const fp=(blk.from||'00:00').split(':').map(Number);
         const tp=(blk.to||'00:00').split(':').map(Number);
         const fMins=(fp[0]||0)*60+(fp[1]||0);
@@ -31226,7 +31291,7 @@ function openAvailDayModal(driverName, dateStr){
   // Gated on !isException - confirmed the exact same check driverAvailabilityStatus itself
   // uses to skip the hours check entirely, so an excepted date's blocks are never shown as
   // still active here even though the underlying data (the rule itself) is untouched.
-  const hoursRulesForDay = isException ? [] : _hoursRulesOn(prof, dateStr);
+  const hoursRulesForDay = _hoursRulesActiveOn(prof, dateStr);
 
   var body = '<div style="font-size:.75rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--mid);margin-bottom:.3rem;">'+fmtDateShort(dateStr)+'</div>';
   if(st.available){
@@ -31238,6 +31303,7 @@ function openAvailDayModal(driverName, dateStr){
     if(hoursRulesForDay.length){
       body += '<div style="background:var(--surface);border:1px solid var(--light);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem;">'
         + '<div style="font-size:.65rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--mid);margin-bottom:.35rem;">Hours blocked this day</div>'
+        + (_hoursRulesOn(prof, dateStr).length>hoursRulesForDay.length && hoursRulesForDay.some(function(x){ return x.repeat==='none'; }) ? '<div style="font-size:.7rem;color:var(--mid);margin-bottom:.35rem;">These hours replace your standing hours for this day. Remove them to go back to the standing hours.</div>' : '')
         + hoursRulesForDay.map(function(h){
             var _label = h.repeat==='weekly' ? 'Every '+WEEKDAY_ABBR[wd] : 'This day only';
             var _removeLinks = h.repeat==='weekly'
@@ -31322,8 +31388,7 @@ function availCalToday(driverName){
 }
 function _hasHoursBlockOnDate(driverName, dateStr){
   var prof = DRIVER_PROFILES[driverName]||{};
-  if((prof.availExceptions||[]).includes(dateStr)) return false;
-  return _hoursRulesOn(prof, dateStr).length>0;
+  return _hoursRulesActiveOn(prof, dateStr).length>0;
 }
 function renderAvailCalendar(driverName){
   var dk = driverName.replace(/ /g,'_');
