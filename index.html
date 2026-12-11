@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191488">
+<meta name="version" content="202608191489">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -16231,7 +16231,8 @@ function buildRideLifecycle(r, nested){
   if(!hasIncomeAccess()) return '';
   // Legacy rides stored as 'completed' now map to the combined 'paid' stage.
   const rawStatus = r.status==='completed' ? 'paid' : r.status;
-  const cur = RIDE_STAGES.includes(rawStatus) ? rawStatus : 'scheduled';
+  var cur = RIDE_STAGES.includes(rawStatus) ? rawStatus : 'scheduled';
+  if(cur==='scheduled' && r.confirmSent) cur='confirmed';     // v1489: the calendar tick follows confirmSent, so the card's Text Sent chip must too (status can lag it)
   const chips = RIDE_STAGES.map(s=>{
     const active = s===cur;
     const done = RIDE_STAGES.indexOf(s) <= RIDE_STAGES.indexOf(cur);
@@ -25827,6 +25828,18 @@ function renderDashAwaitingInvoicePast(){
 // so the number on the button can never promise more (or fewer) rides than the picker then lists. v1267:
 // each used to carry its own copy of this filter. Newest first. Excludes awaiting-invoice rides on purpose
 // (v981) - sweeping those up would mark an invoice paid that the client hasn't paid.
+// v1489: rides driven by someone with no app account yet can be wrapped up by nobody but an admin, and they only reached the dashboard the NEXT day (date < today).
+// For an admin these now appear as soon as the pickup time has passed (own rides, and other drivers' rides, only when that driver has no account).
+function _noAccountPastRides(){
+  if(!isAdmin()) return [];
+  var me=getMyDriverName(), todayStr=toDateStr(nowET()), n=nowET(), nowHM=String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0');
+  return (rides||[]).filter(function(r){
+    if(!r || !r.driver || r.driver===me || _driverHasAppAccount(r.driver)) return false;
+    if(r.status==='cancelled' || r.status==='paid' || _isAwaitingInvoice(r) || r.prepaid || !(parseFloat(r.price||0)>0)) return false;
+    if(!r.date) return false;
+    return r.date<todayStr || (r.date===todayStr && r.time && String(r.time).slice(0,5)<=nowHM) || r.status==='completed';
+  }).sort(function(x,y){ return (y.date||'').localeCompare(x.date||'') || String(y.time||'').localeCompare(String(x.time||'')); });
+}
 function _teamOverdueRides(){
   var todayStr=toDateStr(nowET());
   return (rides||[]).filter(function(r){ return r && r.status!=='cancelled' && r.status!=='paid' && !_isAwaitingInvoice(r) && parseFloat(r.price||0)>0 && ((r.status==='completed')||(r.date && r.date<todayStr)); })
@@ -25853,7 +25866,8 @@ function renderDashNeedsAttention(){
   // with zero unpaid rides of their own but a team that has plenty shouldn't have this whole
   // banner (and the one action that matters to them) disappear just because THEIR count is 0.
   var companyCount = isAdmin() ? _teamOverdueRides().length : 0;
-  if(!overdue.length && !companyCount){ box.innerHTML=''; return; }
+  var _na=_noAccountPastRides().filter(function(r){ return !overdue.some(function(o){ return o.id===r.id; }); });
+  if(!overdue.length && !companyCount && !_na.length){ box.innerHTML=''; return; }
 
 
   var bodyHtml;
@@ -25864,6 +25878,7 @@ function renderDashNeedsAttention(){
     // v1451: the admin's OWN unpaid rides are listed (as for any driver). The heading said "Rides to wrap up 1" with nothing under it, so a ride
     // that had just gone past midnight could not be opened or marked paid from the dashboard.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
+    if(_na.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#b5651d;margin:.5rem 0 .2rem;">Driver has no app account yet \u2014 only you can wrap these up</div>' + _na.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
   } else {
     // Just your own rides - a flat list, same as always, no driver grouping or popup needed.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
@@ -25871,7 +25886,7 @@ function renderDashNeedsAttention(){
 
   box.innerHTML='<div style="background:#fff8ec;border:1.5px solid #f3c98a;border-radius:12px;padding:1rem;">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.4rem;">'
-    +'<span style="font-size:.74rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#b5651d;">\u26A0\uFE0F '+(overdue.length ? ('Rides to wrap up \u00b7 '+overdue.length) : 'Team rides to wrap up')+'</span>'
+    +'<span style="font-size:.74rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#b5651d;">\u26A0\uFE0F '+((overdue.length||_na.length) ? ('Rides to wrap up \u00b7 '+(overdue.length+_na.length)) : 'Team rides to wrap up')+'</span>'
     +(overdue.length>1?'<button onclick="markAllPrevPaid()" style="background:#b5651d;color:#fff;border:none;border-radius:8px;padding:.4rem .8rem;font-family:inherit;font-size:.76rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u2713 Mark all paid</button>':'')
     +(isAdmin() && companyCount ? '<button onclick="markAllPastRidesPaidAdmin()" style="margin-left:.4rem;background:none;border:1.5px solid #b91c1c;color:#b91c1c;border-radius:8px;padding:.35rem .7rem;font-family:inherit;font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u26a0\ufe0f Mark ALL '+companyCount+' team rides paid</button>' : '')
     +'</div>'
