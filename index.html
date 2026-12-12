@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191489">
+<meta name="version" content="202608191491">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -8710,6 +8710,9 @@ function _applyTerminalAutoFill(cfg){
   var addr = TERMINAL_ADDRESSES[terminal];
   if(!addr) return;
   var el = document.getElementById(targetId);
+  // v1491: the airport address belongs on ONE side. If the other side (the client's address box) still holds an auto-filled
+  // airport address, from an earlier AP Pick Up choice before the type was switched to AP Run, clear it: a typed address is never touched.
+  try{ var _oid = cfg.otherIdForType && cfg.otherIdForType(type); if(_oid){ _clearIfAutoFilledTerminalAddr(document.getElementById(_oid)); } }catch(_e){}
   if(el) el.value = addr;
   if(cfg.onFill) cfg.onFill(terminal, type);
 }
@@ -8722,6 +8725,10 @@ function autoFillTerminalAddress(){
       if(type==='AP RUN'||type==='AP ROUND TRIP') return 'q-dropoff';
       if(type==='AP PICK UP') return 'q-pickup';
       return null;
+    },
+    otherIdForType:function(type){
+      if(type==='AP ROUND TRIP') type = rtFirstLegType('q');
+      return (type==='AP PICK UP') ? 'q-dropoff' : (type==='AP RUN') ? 'q-pickup' : null;
     },
     onClear:function(){ resetMileage(); debounceMileage(); },
     onFill:function(terminal, type){
@@ -8753,6 +8760,9 @@ function qaAutoFillTerminalAddress(){
     targetIdForType:function(){
       return (_effectiveType==='AP PICK UP') ? 'qa-pickup' : (_effectiveType==='AP RUN') ? 'qa-home' : null;
     },
+    otherIdForType:function(){
+      return (_effectiveType==='AP PICK UP') ? 'qa-home' : (_effectiveType==='AP RUN') ? 'qa-pickup' : null;
+    },
     onClear:function(){
       try{ if(typeof _qaDebounceMileage==='function') _qaDebounceMileage(); }catch(e){}
       try{ renderQaAddrPickers(); }catch(e){}
@@ -8777,6 +8787,9 @@ function editAutoFillTerminalAddress(){
     terminalId:'edit-terminal', typeId:'edit-type',
     targetIdForType:function(type){
       return (type==='AP PICK UP') ? 'edit-pickup' : (type==='AP RUN'||type==='AP ROUND TRIP') ? 'edit-home' : null;
+    },
+    otherIdForType:function(type){
+      return (type==='AP PICK UP') ? 'edit-home' : (type==='AP RUN'||type==='AP ROUND TRIP') ? 'edit-pickup' : null;
     },
     onClear:function(){ try{ if(typeof _editDebounceMileage==='function') _editDebounceMileage(); }catch(e){} },
     onFill:function(){ try{ if(typeof _editDebounceMileage==='function') _editDebounceMileage(); }catch(e){} }
@@ -12191,27 +12204,27 @@ function addNotification(driverName, ride, action, customMsg, forceNow){
     // open the app later with no signal. See _pushRideSnapshot() for what's included and why.
     sendPushToDriver(driverName, '🚗 New ride assigned — NWDA', `${ride.client} · ${fmtDateShort(ride.date)} ${ride.time||''}`, {rideId: ride.id, ride: _pushRideSnapshot(ride, driverName)});
   } else if(action==='transfer_request'){
-    sendPushToDriver(driverName, '⇄ Client transfer request — NWDA', msg);
+    sendPushToDriver(driverName, '⇄ Client transfer request — NWDA', msg, {type:'transfer_request'});
   } else if(action==='ride_rejected'){
     sendPushToDriver(driverName, '\u26a0\ufe0f Ride rejected — needs reassignment — NWDA', msg, {rideId: ride.id});
   } else if(action==='transfer_approved'||action==='transfer_denied'){
-    sendPushToDriver(driverName, '✓ Transfer update — NWDA', msg);
+    sendPushToDriver(driverName, '✓ Transfer update — NWDA', msg, {type:action});
   } else if(action==='foreign_schedule'){
-    sendPushToDriver(driverName, '👤 Your client was scheduled — NWDA', msg);
+    sendPushToDriver(driverName, '👤 Your client was scheduled — NWDA', msg, (ride&&ride.id!=null)?{rideId:ride.id,type:'foreign_schedule'}:{type:'foreign_schedule'});
   } else if(action==='fee_waive_request'){
-    sendPushToDriver(driverName, '⚖️ Fee waiver request — NWDA', msg);
+    sendPushToDriver(driverName, '⚖️ Fee waiver request — NWDA', msg, {type:'fee_waive_request'});
   } else if(action==='admin_approval'){
-    sendPushToDriver(driverName, '🔐 Needs your approval — NWDA', msg);
+    sendPushToDriver(driverName, '🔐 Needs your approval — NWDA', msg, {type:'admin_approval'});
   } else if(action==='driver_inactive'){
-    sendPushToDriver(driverName, '⚠️ Driver unavailable — NWDA', msg);
+    sendPushToDriver(driverName, '⚠️ Driver unavailable — NWDA', msg, {type:'driver_inactive'});
   } else if(action==='sub_expired'){
-    sendPushToDriver(driverName, '💳 Subscription ended — NWDA', msg);
+    sendPushToDriver(driverName, '💳 Subscription ended — NWDA', msg, {type:'sub_expired'});
   } else if(action==='irs_rate'){
-    sendPushToDriver(driverName, '🛣️ Update your mileage rate — NWDA', msg);
+    sendPushToDriver(driverName, '🛣️ Update your mileage rate — NWDA', msg, {type:'irs_rate'});
   } else if(action==='cautious_review'){
-    sendPushToDriver(driverName, '⚠️ Cautious flag to review — NWDA', msg);
+    sendPushToDriver(driverName, '⚠️ Cautious flag to review — NWDA', msg, {type:'cautious_review'});
   } else if(action==='cautious_approved'||action==='cautious_denied'){
-    sendPushToDriver(driverName, '⚠️ Cautious flag update — NWDA', msg);
+    sendPushToDriver(driverName, '⚠️ Cautious flag update — NWDA', msg, {type:action});
   }
 }
 
@@ -16045,6 +16058,8 @@ function renderRideView(r){
       <div style="display:flex;flex-direction:column;gap:.4rem;">${extraStopsHtml}</div>
     </div>` : ''}
 
+    ${((r.type==='AP RUN'||r.type==='AP PICK UP') && String(r.pickup||'').trim() && String(r.home||'').trim() && _looksLikeAirportText(r.pickup) && _looksLikeAirportText(r.home)) ? `<div class="detail-row" style="grid-column:1/-1;"><div style="background:#fef3c7;border:1.5px solid #f59e0b;border-radius:10px;padding:.55rem .75rem;font-size:.8rem;font-weight:700;color:#92400e;">\u26a0\ufe0f The client's address is missing: pickup and destination are both the airport. Tap Edit and add the client's address.</div></div>` : ''}
+
     ${_bothAddr && (r.pickup||r.home) ? `<div class="detail-row" style="grid-column:1/-1;">
       <div style="display:flex;flex-direction:column;gap:.4rem;">
         ${(function(){ var _sd=apPickupSides(r); var _pk=_sd.misfiled ? (r.terminal ? (String(r.terminal).replace(/\s*terminal\s*$/i,'')+' Terminal') : 'Airport') : _sd.pickup; return _pk?`<div style="display:flex;align-items:flex-start;gap:.6rem;"><span style="font-size:.66rem;font-weight:700;letter-spacing:.5px;color:var(--mid);min-width:78px;flex-shrink:0;margin-top:2px;">PICKUP</span><div style="font-size:.86rem;">${mapsLink(_pk,"var(--accent)", (r.type==='AP PICK UP'&&r.terminal)?terminalToAddress(r.terminal):null)}</div></div>`:''; })()}
@@ -16591,7 +16606,7 @@ async function _saveMarkPaidCombined(rideId){
         var _tipRecorded=(r.tip!=null && r.tip!=='' && parseFloat(r.tip)>0);
         if(_drv && _drv!==_me && !_tipRecorded){
           var _tmsg='Your '+(r.client||'client')+' ride on '+fmtDateShort(r.date)+' was marked paid'+(r.paidBy?(' by '+r.paidBy):'')+'. Open it to add the tip you received.';
-          if(_driverPrefFor(_drv,'tipReminders',true)){ addNotification(_drv, r, 'tip_reminder', _tmsg); if(typeof sendPushToDriver==='function') sendPushToDriver(_drv, '\ud83d\udcb0 Add your tip \u2014 NWDA', _tmsg); }
+          if(_driverPrefFor(_drv,'tipReminders',true)){ addNotification(_drv, r, 'tip_reminder', _tmsg); if(typeof sendPushToDriver==='function') sendPushToDriver(_drv, '\ud83d\udcb0 Add your tip \u2014 NWDA', _tmsg, {rideId:r.id,type:'tip_reminder'}); }
           await saveNotifs(); updateNotifBadge();
         }
       }catch(e){ console.warn('tip reminder notify failed', e); }
@@ -17972,7 +17987,7 @@ async function savePaymentAndMaybeReceipt(){
     if(_drv && _drv!==_me && !_tipRecorded){
       var _tmsg = 'Your '+ (r.client||'client') +' ride on '+fmtDateShort(r.date)+' was marked paid'+(r.paidBy?(' by '+r.paidBy):'')+'. Open it to add the tip you received.';
       if(_driverPrefFor(_drv,'tipReminders',true)){ addNotification(_drv, r, 'tip_reminder', _tmsg);
-      if(typeof sendPushToDriver==='function') sendPushToDriver(_drv, '\uD83D\uDCB0 Add your tip \u2014 NWDA', _tmsg); }
+      if(typeof sendPushToDriver==='function') sendPushToDriver(_drv, '\uD83D\uDCB0 Add your tip \u2014 NWDA', _tmsg, {rideId:r.id,type:'tip_reminder'}); }
       await saveNotifs(); updateNotifBadge();
     }
   }catch(e){ console.warn('tip reminder notify failed', e); }
@@ -21394,7 +21409,7 @@ function notifyRequestedDriver(r, prevNote){
     if(newFull===r.driver) return;                             // already the assigned driver — assign notif covers it
     var msg='You were requested for '+(r.client||'a ride')+' on '+fmtDateShort(r.date)+(r.time?' at '+r.time:'');
     addNotification(newFull, r, 'requested', msg);
-    sendPushToDriver(newFull, '\u2b50 You were requested \u2014 NWDA', (r.client||'A client')+' requested you \u00b7 '+fmtDateShort(r.date)+' '+(r.time||''));
+    sendPushToDriver(newFull, '\u2b50 You were requested \u2014 NWDA', (r.client||'A client')+' requested you \u00b7 '+fmtDateShort(r.date)+' '+(r.time||''), {rideId:r.id,type:'requested'});
   }catch(e){ console.warn('notifyRequestedDriver', e); }
 }
 function rideReqDriverTag(r){ if(!r) return ''; if(!currentUser||currentUser.name!==r.createdBy) return ''; var d=r.reqDriverNote||''; if(!d) return ''; return '<div style="margin-top:4px;"><span style="display:inline-block;font-size:.9rem;background:#fff;color:#7c3aed;border:1.5px solid #c4b5fd;border-radius:9px;padding:4px 12px;font-weight:700;">\u2605 Requested: '+escHtml(d)+'</span></div>'; }
@@ -22037,7 +22052,7 @@ async function _volunteerForRideInner(id){
   touchRide(r,'volunteered'); await saveRides();
   var owner=_offerOwner(r); var first=myDriver.split(' ')[0];
   var nmsg=first+' is willing to cover '+(r.client||'a ride')+' on '+fmtDateShort(r.date)+'. Open the ride to assign a driver.';
-  if(owner && owner!==myDriver){ try{ addNotification(owner, r, 'volunteer', nmsg); if(typeof sendPushToDriver==='function') sendPushToDriver(owner, '\uD83D\uDE4B Someone can cover \u2014 NWDA', nmsg); await saveNotifs(); updateNotifBadge(); }catch(e){ _swallowLog("sendPushToDriver",e); } }
+  if(owner && owner!==myDriver){ try{ addNotification(owner, r, 'volunteer', nmsg); if(typeof sendPushToDriver==='function') sendPushToDriver(owner, '\uD83D\uDE4B Someone can cover \u2014 NWDA', nmsg, {rideId:r.id,type:'volunteer'}); await saveNotifs(); updateNotifBadge(); }catch(e){ _swallowLog("sendPushToDriver",e); } }
   var cmsg={sender:currentUser?.name||'',text:'\uD83D\uDE4B '+first+' can cover '+(r.client||'this ride')+' on '+fmtDateShort(r.date)+' \u2014 waiting for '+(owner?owner.split(' ')[0]:'the owner')+' to assign.',ts:Date.now(),read:false};
   if(fbDB){ try{ await ensureFbAuth(); await fbRef('nda/kat/chat/offerings').push(cmsg); }catch(e){ _swallowLog("ensureFbAuth",e); } }
   if(!chatMessages.offerings) chatMessages.offerings=[];
@@ -22865,7 +22880,7 @@ async function _notifyCarryoverPaid(r){
         if(who && !notified[who]){
           notified[who]=1;
           addNotification(who, prev, 'carryover_paid', msg);
-          sendPushToDriver(who, '\ud83d\udcb0 Payment collected \u2014 NWDA', msg);
+          sendPushToDriver(who, '\ud83d\udcb0 Payment collected \u2014 NWDA', msg, {rideId:prev.id,type:'carryover_paid'});
         }
       });
       r.carryoverNotified = prev.id;
@@ -40861,10 +40876,7 @@ async function registerSW(){
           if(typeof currentUser!=='undefined' && currentUser){
             var _d=ev.data.data||{};
             if(_d.rideId||_d.channel||_d.type){ notifRoute(_d); }
-            else {
-              const panel=document.getElementById('notif-panel');
-              if(panel){ try{ renderNotifPanel(); }catch(_e){} panel.style.display='block'; panel.setAttribute('data-open','1'); }
-            }
+            else { _notifLandHome(_d); }
           }
         }catch(e){}
       }
@@ -40967,6 +40979,16 @@ function _fireFallbackNotif(title, opts){
 // Deep-link from notification tap
 // Shared notification router — every deep-link path (service-worker tap message,
 // cold-start URL param, sessionStorage fallback, plain-notification click) lands here.
+// v1490: where a tap lands when there is no ride / chat / request to open.
+function _notifLandHome(navData){
+  try{ nav('dashboard'); }catch(e){}
+  try{
+    var d=getMyDriverName(), list=(d&&notifications[d])||[];
+    var _has=list.some(function(n){ return n && !n.read; });
+    if(_has){ setTimeout(function(){ try{ var p=document.getElementById('notif-panel'); if(!(p&&p.style.display==='block'&&p.getAttribute('data-open')==='1')) toggleNotifPanel(); }catch(_e){} }, 350); }
+    else if(navData && navData.body){ try{ showToast(String(navData.body).slice(0,140)); }catch(_e){} }
+  }catch(e){ _swallowLog('notifLandHome',e); }
+}
 function notifRoute(navData){
   if(!navData) return;
   try{
@@ -40995,6 +41017,11 @@ function notifRoute(navData){
       try{ showToast('That request is no longer waiting \u2014 check Booking Requests'); }catch(e){}
       try{ _showBookingRequestsModal(); }catch(e){ nav('calendar'); }
       return;
+    }
+    // v1490: approvals / flags / account notices have no page of their own: go Home (where those cards are), and
+    // open the bell only if it actually holds something. Never open an empty "all caught up" list.
+    if(/^(fee_waive_request|admin_approval|cautious_review|cautious_approved|cautious_denied|driver_inactive|sub_expired|irs_rate|info)$/.test(_t)){
+      _notifLandHome(navData); return;
     }
     if(/transfer|client|merge/.test(_t) || /transfer|release|override|client/i.test(_m)){ nav('clients'); return; }
     if(/sos/.test(_t)){ try{ showSOSActivePopup(); }catch(e){ nav('dashboard'); } return; }
@@ -41410,6 +41437,9 @@ async function sendPushToDriver(driverName, title, body, navData, allowSelf){
     const id = Date.now()+'_'+Math.random().toString(36).slice(2,7);
     const entry = { to: driverName, title, body, ts: Date.now() };
     if(navData && (navData.rideId!=null || navData.channel || navData.type)) entry.data = navData;
+    // v1490: a push with no destination data used to open the empty bell panel. Every queued push now carries a type
+    // (never blank), so the tap always has something to route to.
+    if(!entry.data) entry.data = {type:'info'};
     await fbRef('nda/kat/pushQueue/'+id).set(entry);
   } catch(e){
     console.warn('Push enqueue error:', e);

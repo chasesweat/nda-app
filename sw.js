@@ -9,11 +9,11 @@
 
 // IMPORTANT: bump this version string on EVERY deploy. Changing sw.js's bytes is what makes
 // the browser reinstall the worker, wipe the old cache, and pull the newest app. (Paired with
-// app build 202608191489.)
+// app build 202608191491.)
 // VERSIONING RULE: the visible build number (hamburger menu, last 3 digits of index.html's
 // <meta name="version"> tag) is always this cache number PLUS 409. Bump both by exactly 1
 // together on every single deploy — never skip, never jump. Current: cache v993 = build 1402.
-const CACHE = 'nwda-cache-v1080';
+const CACHE = 'nwda-cache-v1082';
 
 // Take over immediately on install.
 self.addEventListener('install', function (e) {
@@ -169,7 +169,19 @@ self.addEventListener('fetch', function (e) {
 // When a notification is tapped, tell the open app to deep-link, then focus/open it.
 self.addEventListener('notificationclick', function (e) {
   e.notification.close();
-  const data = (e.notification && e.notification.data) || {};
+  const data = Object.assign({}, (e.notification && e.notification.data) || {});
+  // v1490: also hand over the notification's own text, so a tap with nothing to open can still say what it was about.
+  try { if (e.notification && e.notification.body && !data.body) data.body = e.notification.body; } catch (_e) {}
+  // Cold start: no window to message, so the destination travels in the address (read by checkUrlNotifNav).
+  let url = './';
+  try {
+    const q = [];
+    if (data.rideId !== undefined && data.rideId !== null && data.rideId !== '') q.push('nride=' + encodeURIComponent(data.rideId));
+    else if (data.channel) q.push('nchan=' + encodeURIComponent(data.channel));
+    else if (data.type) q.push('ntype=' + encodeURIComponent(data.type));
+    if (data.clientRequestId) q.push('nreqid=' + encodeURIComponent(data.clientRequestId));
+    if (q.length) url = './?' + q.join('&');
+  } catch (_e) {}
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
       for (let i = 0; i < list.length; i++) {
@@ -177,7 +189,7 @@ self.addEventListener('notificationclick', function (e) {
         try { c.postMessage({ type: 'notification-click', data: data }); } catch (_e) {}
         if ('focus' in c) return c.focus();
       }
-      if (self.clients.openWindow) return self.clients.openWindow('./');
+      if (self.clients.openWindow) return self.clients.openWindow(url);
     })
   );
 });
