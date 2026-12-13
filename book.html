@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="book-version" content="v1500">
+<meta http-equiv="Cache-Control" content="no-cache, must-revalidate">
 <title>Book a Ride</title>
 <!-- Home-screen install support (v839). Deliberately NOT a static manifest.json file: a
      manifest's start_url is fixed at write time, so every client who installed it would get
@@ -489,7 +491,7 @@ const firebaseConfig = {
   appId: "1:585911670194:web:746a9fa4d97a9171cc40ab"
 };
 
-const BOOK_PAGE_VERSION = 'v1499';
+const BOOK_PAGE_VERSION = 'v1500';
 let fbDB = null;
 let driverLogin = '';
 let driverInfo = null;
@@ -1751,6 +1753,40 @@ async function submitRequest(){
 }
 
 init();
+
+// v1500: stale-copy guard. A copy of this page can sit in a phone's memory or home-screen cache for days and keep running old code. On open,
+// and every time the page comes back to the front, it asks the server for the current copy (no cache) and compares its version. An untouched
+// page just reloads itself; a page with something typed in it shows a banner instead, so nothing the client typed is lost.
+var _bookFormTouched = false;
+function _bookGo(u){ location.replace(u); }
+document.addEventListener('input', function(){ _bookFormTouched = true; }, true);
+document.addEventListener('change', function(){ _bookFormTouched = true; }, true);
+async function _checkBookFresh(){
+  try{
+    if(window._bookFreshBusy) return; window._bookFreshBusy = true;
+    var r = await fetch(location.pathname+'?cb='+Date.now(), {cache:'no-store'});
+    if(!r || !r.ok) return;
+    var m = /<meta name="book-version" content="([^"]+)"/.exec(await r.text());
+    if(!m || m[1]===BOOK_PAGE_VERSION) return;
+    var last = 0; try{ last = parseInt(sessionStorage.getItem('bookReloadedAt')||'0',10)||0; }catch(e){}
+    if(!_bookFormTouched && Date.now()-last > 5*60*1000){
+      try{ sessionStorage.setItem('bookReloadedAt', String(Date.now())); }catch(e){}
+      var q = location.search ? (location.search.replace(/([?&])_v=\d+&?/,'$1').replace(/[?&]$/,'')+'&') : '?';
+      _bookGo(location.pathname+q+'_v='+Date.now()+location.hash);
+      return;
+    }
+    if(document.getElementById('stale-banner')) return;
+    var b = document.createElement('div'); b.id='stale-banner';
+    b.style.cssText='position:fixed;left:0;right:0;top:0;z-index:99999;background:#92400e;color:#fff;padding:.8rem 1rem;font-size:.95rem;font-weight:700;text-align:center;cursor:pointer;';
+    b.textContent='A newer version of this page is ready. Tap here to refresh (what you typed will be cleared).';
+    b.onclick=function(){ try{ sessionStorage.setItem('bookReloadedAt', String(Date.now())); }catch(e){} _bookGo(location.pathname+(location.search?location.search.replace(/([?&])_v=\d+&?/,'$1').replace(/[?&]$/,'')+'&':'?')+'_v='+Date.now()+location.hash); };
+    document.body.appendChild(b);
+  }catch(e){ /* offline or blocked: carry on with this copy */ }
+  finally{ window._bookFreshBusy = false; }
+}
+setTimeout(_checkBookFresh, 1500);
+window.addEventListener('pageshow', function(e){ if(e && e.persisted) _checkBookFresh(); });
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible') _checkBookFresh(); });
 
 // ── TIME PICKER (v1298) ──
 // The browser's own time popup (Chrome on a computer) draws a blank row between minute 00 and 01 where its wheel wraps, and the app cannot change
