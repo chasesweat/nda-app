@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="book-version" content="v1500">
+<meta name="book-version" content="v1503">
 <meta http-equiv="Cache-Control" content="no-cache, must-revalidate">
 <title>Book a Ride</title>
 <!-- Home-screen install support (v839). Deliberately NOT a static manifest.json file: a
@@ -108,6 +108,9 @@
   /* v1355: a missing answer is flagged on the field itself */
   .field.has-err input, .field.has-err select, .field.has-err textarea{border-color:#dc2626 !important;border-width:2px !important;background:#fef2f2 !important;}
   .field.has-err label{color:#dc2626 !important;}
+  .field.is-req > label:first-of-type::after{content:' *'; color:#dc2626; font-weight:800;}
+  .req-legend{font-size:.8rem; color:var(--mid); margin:0 0 .8rem;}
+  .req-legend b{color:#dc2626;}
   .field-err{font-size:.88rem; font-weight:700; color:#dc2626; margin-top:.35rem;}
   #form-error.missing-box{background:#fef2f2;border:2px solid #dc2626;border-radius:12px;padding:.8rem .9rem;color:#b91c1c;font-size:.95rem;}
   .veh-note{font-size:.8rem; font-weight:600; color:#92400e; background:#fffbeb; border:1.5px solid #fcd34d; border-radius:10px; padding:.55rem .7rem; margin-top:.5rem; line-height:1.45;}
@@ -272,6 +275,7 @@ html.tp-fine input[type="time"],html.tp-touch input[type="time"]{padding-right:2
         </div>
       </div>
 
+      <div class="req-legend"><b>*</b> means required</div>
       <div id="your-details">
         <div class="section-lbl" id="your-details-lbl">Your details</div>
         <div class="field"><label>Your name</label><input id="f-name" placeholder="e.g. Taylor Morgan"></div>
@@ -491,7 +495,7 @@ const firebaseConfig = {
   appId: "1:585911670194:web:746a9fa4d97a9171cc40ab"
 };
 
-const BOOK_PAGE_VERSION = 'v1500';
+const BOOK_PAGE_VERSION = 'v1503';
 let fbDB = null;
 let driverLogin = '';
 let driverInfo = null;
@@ -642,6 +646,7 @@ function applyTypeVisibility(){
     else { if(de) de.textContent = 'Which hotel are we taking you to?'; }
   }
   try{ _syncDateLimits(); _syncWait(); _syncSedanNote(); }catch(e){}
+  try{ _markRequired(); }catch(e){}
 }
 
 // Shows the pickup-time explainer the first time the field is focused, then leaves it visible.
@@ -1144,6 +1149,7 @@ function setBookingFor(v){
   var pb=document.getElementById('passenger-block'); if(pb) pb.style.display = (v==='other')?'block':'none';
   var yl=document.getElementById('your-details-lbl');
   if(yl) yl.textContent = (v==='other') ? 'Your details (the person booking)' : 'Your details';
+  try{ _markRequired(); }catch(e){}
 }
 // "Has anything changed since last time?" - only for a PERSONAL link that already filled in the
 // client's details. "No, all the same" hides the details section; the values stay filled in.
@@ -1385,6 +1391,19 @@ function _syncSedanNote(){ var n=document.getElementById('veh-cap-note'); if(n) 
 function _apFirstLeg(date, time, rtDate, rtTime){
   if(rtDate && date){ if(rtDate<date) return 'AP PICK UP'; if(rtDate===date && rtTime && time && rtTime<time) return 'AP PICK UP'; }
   return 'AP RUN';
+}
+// v1503: a red * on every answer the form will not send without. Mirrors _validateRequest, so it follows the trip type and who the ride is for.
+function _markRequired(){
+  document.querySelectorAll('.field.is-req').forEach(function(f){ f.classList.remove('is-req'); });
+  var isAir = AIRPORT_TYPES.indexOf(tripType) >= 0, isRet = RETURN_TYPES.indexOf(tripType) >= 0, isPickup = (tripType==='AP PICK UP');
+  var ids = ['f-name','f-phone','f-date'];
+  if(bookingFor==='other') ids.push('f-pass-name','f-pass-phone');
+  if(isPickup) ids.push('f-time','f-flight'); else if(_shown('pickup-time-field')) ids.push('f-pickup-time');
+  if(_shown('pickup-field')) ids.push('f-pickup');
+  if(_shown('dest-field')) ids.push('f-dest');
+  if(isAir && !isPickup) ids.push('f-terminal'); else if(isAir) ids.push('f-terminal');
+  if(isRet){ ids.push('f-rt-date','f-rt-time'); if(isAir) ids.push('f-rt-flight','f-rt-terminal'); }
+  ids.forEach(function(id){ var el=document.getElementById(id), f=el && el.closest && el.closest('.field'); if(f) f.classList.add('is-req'); });
 }
 function _shown(id){ var el=document.getElementById(id); return !!el && el.style.display!=='none'; }
 // Returns true when everything needed is there; otherwise flags the FIRST missing answer (top to bottom) and returns false.
