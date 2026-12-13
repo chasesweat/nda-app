@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191494">
+<meta name="version" content="202608191499">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -5327,6 +5327,26 @@ async function _setRequestStatus(id, status){
   try{ if(clientRequests && clientRequests[id]) clientRequests[id].status = status; }catch(e){}
   return await storageSet('kat:clientRequests/'+id+'/status', status);
 }
+// v1496: the office that owns this request's client (Kat and Morgan together), or null when the client has no owner yet.
+function _requestOwnerGroup(r){
+  try{ var o = r && r.clientName ? getClientOwner(r.clientName) : null; return o ? _ownerGroup(o) : null; }catch(e){ return null; }
+}
+function _matchLoginKey(login){
+  var l=String(login||'').toLowerCase();
+  return Object.keys(USER_DRIVER_MAP).find(function(k){ return k.toLowerCase()===l; })||login||'';
+}
+// v1495: true when this request belongs to a client I own (or my office owns), was sent through someone else's link, is recent, still open, and I have not been told yet.
+function _requestIsMineAsOwner(r, myDriverName, myLogin){
+  try{
+    if(!r || !r.clientName || !r.submittedAt) return false;
+    if(r.status==='scheduled' || r.status==='dismissed') return false;
+    if(Date.now()-r.submittedAt > 7*24*60*60*1000) return false;
+    if(r.ownerNotified && r.ownerNotified[String(myLogin).toLowerCase()]) return false;
+    if(r.status==='processed' && !r.ownerNotified && (r.loginName||'').toLowerCase()===String(myLogin).toLowerCase()) return false;   // the sender already saw it on an older build
+    var owner = getClientOwner(r.clientName); if(!owner) return false;
+    return _ownerGroup(owner).indexOf(myDriverName)>=0;
+  }catch(e){ return false; }
+}
 async function processClientRequests(){
   if(!currentUser) return;
   var myDriverName = getMyDriverName();
@@ -5338,11 +5358,22 @@ async function processClientRequests(){
     // v1469: the live listener on clientRequests keeps this list current, so it is read from memory; only a phone whose listeners are not attached reads the network.
     var reqs = (window._rtListenersAttached && clientRequests && typeof clientRequests==='object') ? clientRequests : await storageGet('kat:clientRequests');
     if(!reqs || typeof reqs!=='object') return;
-    var changed = false, _doneIds = [];
+    var changed = false, _doneIds = [], _ownerIds = [];
     for(var id in reqs){
       var r = reqs[id];
-      if(!r || r.status!=='pending') continue;
-      if((r.loginName||'').toLowerCase() !== myLogin.toLowerCase()) continue;
+      if(!r) continue;
+      // v1495: a request is stamped with the login of whoever the link belongs to. When a link for a client was sent by someone other than the
+      // client's owner, only the sender ever saw the request. The owner (Kat and Morgan count as one office) now gets a copy too, once.
+      // Client ownership trumps whoever sent the link: when the client has an owner, the request belongs to the owner's office (Kat and Morgan) only.
+      var _asOwner = false, _own = _requestOwnerGroup(r);
+      if(_own){
+        if(_own.indexOf(myDriverName)<0) continue;
+        if(!_requestIsMineAsOwner(r, myDriverName, myLogin)) continue;
+        _asOwner = true;
+      } else {
+        if((r.loginName||'').toLowerCase() !== myLogin.toLowerCase()) continue;
+        if(r.status!=='pending') continue;
+      }
       var kind = r.requestType==='quote' ? 'Quote request' : 'Ride request';
       // The booking page now collects everything the Quote page asks for — trip type, vehicle,
       // flight, terminal, passengers, bags, return leg. Summarise it here, because this message
@@ -5372,7 +5403,9 @@ async function processClientRequests(){
       var rtAddrBit = r.rtDestination ? ('. Return trip goes to a different address: '+r.rtDestination) : '';
       var xxlBit = ((parseInt(r.pax)||0)>6) ? ('. \u26a0\ufe0f Group of '+r.pax+' \u2014 this ride may need to be an XXL') : '';
       var returnBit = (r.rtDate||r.rtTime) ? ('. Return '+(r.rtDate||'?')+(r.rtTime?' '+r.rtTime:'')) : '';
-      var msg = kind+' from '+(r.clientName||'a client')+' ('+(r.clientPhone||'no phone given')+') via your booking link \u2014 '
+      var _senderDrv = _asOwner ? (USER_DRIVER_MAP[_matchLoginKey(r.loginName)]||r.loginName||'another driver') : '';
+      var _viaOwn = _asOwner && _own.indexOf(_senderDrv)>=0;   // sent through my own office's link
+      var msg = kind+' from '+(r.clientName||'a client')+' ('+(r.clientPhone||'no phone given')+') via '+(_asOwner ? (_viaOwn ? 'a booking link for your client' : ('the booking link '+_senderDrv+' sent your client')) : 'your booking link')+' \u2014 '
         +(bits.length?bits.join(' \u00b7 ')+'. ':'')
         +(r.pickup||'?')+' \u2192 '+(r.destination||'?')+(r.date?', '+r.date:'')+(r.time?' '+r.time:'')
         +returnBit+rtAddrBit+flightBit+stopsBit+waitBit+firstBit+xxlBit
@@ -5402,15 +5435,25 @@ async function processClientRequests(){
       // allowSelf=true: this is an EXTERNAL event (a client submitted the form) that merely got
       // noticed by this driver's own polling loop. Without it, sendPushToDriver's anti-self-push
       // guard matched and dropped this silently - bell notification appeared, phone never buzzed.
-      if(typeof sendPushToDriver==='function') sendPushToDriver(myDriverName, '\ud83d\udccb New request via your booking link', kind+' from '+(r.clientName||'a client'), {type:'client_request', clientRequestId:id}, true);
-      _applyClientBookingRequestSideEffects(r);
-      reqs[id].status = 'processed';
-      _doneIds.push(id);
+      if(!_asOwner && typeof sendPushToDriver==='function') sendPushToDriver(myDriverName, '\ud83d\udccb New request via your booking link', kind+' from '+(r.clientName||'a client'), {type:'client_request', clientRequestId:id}, true);
+      if(_asOwner){
+        try{ _applyClientBookingRequestSideEffects(r); }catch(e){}
+        try{ if(!r.ownerNotified || typeof r.ownerNotified!=='object') r.ownerNotified = {}; r.ownerNotified[myLogin.toLowerCase()] = true; }catch(e){}
+        _ownerIds.push(id);
+      } else {
+        _applyClientBookingRequestSideEffects(r);
+        reqs[id].status = 'processed';
+        _doneIds.push(id);
+      }
       changed = true;
     }
     if(changed){
       await saveNotifs();
       for(var _i=0;_i<_doneIds.length;_i++) await _setRequestStatus(_doneIds[_i], 'processed');
+      for(var _j=0;_j<_ownerIds.length;_j++){
+        await storageSet('kat:clientRequests/'+_ownerIds[_j]+'/ownerNotified/'+myLogin.toLowerCase(), true);
+        if(reqs[_ownerIds[_j]] && reqs[_ownerIds[_j]].status==='pending') await _setRequestStatus(_ownerIds[_j], 'processed');
+      }
       if(typeof renderNotifPanel==='function') renderNotifPanel();
     }
   }catch(e){ console.warn('processClientRequests', e); }
@@ -30304,7 +30347,8 @@ function _findRecentBookingRequests(){
     r._id = id; return r;
   }).filter(function(r){
     if(!r) return false;
-    if((r.loginName||'').toLowerCase() !== myLogin.toLowerCase()) return false;
+    var _og = _requestOwnerGroup(r);
+    if(_og ? _og.indexOf(myDriverName)<0 : (r.loginName||'').toLowerCase() !== myLogin.toLowerCase()) return false;
     if(!r.submittedAt || r.submittedAt < cutoff) return false;
     if(r.status === 'scheduled') return false; // handled — disappears per Chase's direct ask
     if(r.status === 'dismissed') return false; // manually cleared — see _dismissBookingRequest
