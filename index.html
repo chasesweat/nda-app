@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191491">
+<meta name="version" content="202608191494">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -15612,6 +15612,13 @@ function _renderPrepaidSlot(r, _canDispatch){
   }
 }
 function openRideModal(id){
+  try{
+    var _ev=window.event;
+    if(_ev && _ev.type==='click' && window._rmClosedId!=null && String(window._rmClosedId)===String(id) && Date.now()-(window._rmClosedAt||0)<450){
+      if(!window._rmGhostLogged){ window._rmGhostLogged=true; try{ _logCrash('ride-modal-ghost-reopen','Ignored a click that reopened ride '+id+' right after Close', ''); }catch(e){} }
+      return;
+    }
+  }catch(e){}
   activeRideId=id;
   const r=_rideById(id);
   if(!r){
@@ -18935,14 +18942,22 @@ function closeRideModal(){
     };
     document.getElementById('_rm-unsaved-discard').onclick = function(){
       _close(); _rmEditSnapshot = null;
+      _rmNoteClosed();
       document.getElementById('ride-modal').classList.remove('show'); activeRideId=null; toggleEditMode(false);
     };
     document.getElementById('_rm-unsaved-back').onclick = _close;
     return;
   }
   _rmEditSnapshot = null;
-  document.getElementById('ride-modal').classList.remove('show');activeRideId=null;toggleEditMode(false);
+  _rmNoteClosed();
+  // v1494: hide FIRST and for certain; anything after it that throws can no longer leave the card stuck open.
+  try{ document.getElementById('ride-modal').classList.remove('show'); }catch(e){}
+  activeRideId=null;
+  try{ toggleEditMode(false); }catch(e){ _swallowLog('closeRideModal-edit',e); }
 }
+// v1494: remember which ride was just closed and when, so a tap that "falls through" the Close button onto a ride row underneath
+// (reported: Close does nothing, the card is back at once) cannot immediately reopen the same ride.
+function _rmNoteClosed(){ try{ window._rmClosedAt=Date.now(); window._rmClosedId=activeRideId; }catch(e){} }
 
 // ── RIDE INTEREST ("I'm interested" — like FamilyWall hearts) ──
 function myInterestKey(){ return getMyDriverName() || currentUser?.name || null; }
@@ -25648,6 +25663,9 @@ function refreshDash(){
             _btns.push('<button onclick="event.stopPropagation();openPauseRide('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#d97706;color:#fff;">\u23f8\ufe0f Pause</button>');
           } else if(!r.resumedAt){
             _btns.push('<button onclick="event.stopPropagation();openResumeRide('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">\u25b6\ufe0f Resume</button>');
+          } else {
+            // v1493: after Resume the second leg is under way: Ride Completed replaces Resume (it was missing, so the ride could only be finished from the ride card).
+            _btns.push('<button onclick="event.stopPropagation();_dashRideCompletedPrompt('+r.id+')" style="flex:1;min-width:0;min-height:44px;padding:.5rem .5rem;border-radius:8px;font-family:inherit;font-size:.8rem;font-weight:800;cursor:pointer;border:none;background:#15803d;color:#fff;">\u2705 Ride Completed</button>');
           }
         }
 
@@ -25869,8 +25887,36 @@ function _wrapUpRideRowHtml(r, inPopup){
       +'<span style="flex:1;min-width:0;font-size:.85rem;color:var(--black);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+escHtml(r.client||'\u2014')+' <span style="color:var(--mid);font-size:.72rem;">'+escHtml(r.type||'')+'</span></span>'
       +'<span style="font-size:.82rem;font-weight:700;color:var(--green);">$'+(r.price||0)+'</span>'
       +'<button onclick="event.stopPropagation();flagRideCautious('+r.id+')" title="Flag this client as cautious" style="padding:.3rem .55rem;background:none;border:1.5px solid #d97706;color:#d97706;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u26A0\uFE0F</button>'
-      +'<button onclick="event.stopPropagation();'+act+'toggleRidePaid('+r.id+')'+(inPopup?";document.getElementById('driver-wrapup-overlay').remove();":'')+'" style="padding:.3rem .7rem;background:#b5651d;color:#fff;border:none;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">Mark paid</button>'
+      +(r.outsideDriver
+        ? '<button onclick="event.stopPropagation();'+act+'_outsideRideWrapUp('+r.id+')'+(inPopup?";document.getElementById('driver-wrapup-overlay').remove();":'')+'" title="The client paid the outside driver directly. This records the 15% to the client owner." style="padding:.3rem .7rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">15% '+(function(){ try{ var f=_rideFinderFee(r); return f>0?'$'+(Math.round(f*100)/100):'received'; }catch(_e){ return 'received'; } })()+' received</button>'
+        : '<button onclick="event.stopPropagation();'+act+'toggleRidePaid('+r.id+')'+(inPopup?";document.getElementById('driver-wrapup-overlay').remove();":'')+'" style="padding:.3rem .7rem;background:#b5651d;color:#fff;border:none;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">Mark paid</button>')
       +'</div>';
+}
+// v1492: a ride an OUTSIDE driver covers: the client pays that driver directly, so the fare is never collected by us and there is nothing to
+// "mark paid" for the fare. The only thing left to wrap up is the client owner's 15%. This marks the ride paid (no fare income for anyone here)
+// and, when I am the owner, asks how the driver paid me and records it received (the owner tapping Received settles at once).
+async function _outsideRideWrapUp(id){
+  try{
+    await _ensureFresh();
+    var r=_rideById(id); if(!r) return;
+    var owner=null, fee=0;
+    try{ owner=_rideFeeOwner(r); fee=_rideFinderFee(r)||0; }catch(_e){ _swallowLog('outsideWrap-fee',_e); }
+    if(r.status!=='paid'){
+      r.status='paid'; r.paidAt=_syncNow(); r.paidBy=(currentUser&&currentUser.name)||''; r.payment='Paid to outside driver';
+      touchRide(r,'marked paid (client paid the outside driver directly)');
+      var ok=await saveRides();
+      if(ok===false){ showToast('Could not save - try again'); return; }
+    }
+    try{ if(typeof refreshDash==='function') refreshDash(); }catch(_e){}
+    if(!owner || !(fee>0) || owner===r.driver){ showToast('\u2713 Wrapped up - no 15% on this ride'); return; }
+    var me=(typeof getMyDriverName==='function')?getMyDriverName():'';
+    if(me===owner){
+      showToast('\u2713 Ride wrapped up - now record how '+(r.driver||'the driver').split(' ')[0]+' paid your 15%');
+      promptFeePaymentMethod(owner, r.driver, r.id, false);
+    } else {
+      showToast('\u2713 Wrapped up - '+String(owner).split(' ')[0]+' will confirm the 15% in their fees');
+    }
+  }catch(e){ _swallowLog('outsideRideWrapUp',e); showToast('Could not wrap that ride up'); }
 }
 function renderDashNeedsAttention(){
   var box=document.getElementById('dash-needs-attention'); if(!box) return;
@@ -25893,7 +25939,9 @@ function renderDashNeedsAttention(){
     // v1451: the admin's OWN unpaid rides are listed (as for any driver). The heading said "Rides to wrap up 1" with nothing under it, so a ride
     // that had just gone past midnight could not be opened or marked paid from the dashboard.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
-    if(_na.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#b5651d;margin:.5rem 0 .2rem;">Driver has no app account yet \u2014 only you can wrap these up</div>' + _na.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
+    var _naOut=_na.filter(function(r){ return r.outsideDriver; }), _naAcct=_na.filter(function(r){ return !r.outsideDriver; });
+    if(_naOut.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#7c3aed;margin:.5rem 0 .2rem;">Outside driver \u2014 the client pays the driver, so only the 15% is left to record</div>' + _naOut.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
+    if(_naAcct.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#b5651d;margin:.5rem 0 .2rem;">Driver has no app account yet \u2014 only you can wrap these up</div>' + _naAcct.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
   } else {
     // Just your own rides - a flat list, same as always, no driver grouping or popup needed.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
