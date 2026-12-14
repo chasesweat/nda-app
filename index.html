@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191506">
+<meta name="version" content="202608191507">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -24558,6 +24558,14 @@ async function _confirmIfPossibleDuplicate(prefix){
 // Compares the street part of the ride's addresses with every saved address of every client owned by someone
 // ELSE (the ride's own client and your own clients never trigger it). Airports are skipped. Same street address
 // = same number + street, ignoring case, St/Street style spellings, apartment/unit and city/state/zip.
+// v1507: true for any airport / terminal address, including the International terminal, whose street ("2600 Maynard H Jackson Jr Blvd") has no
+// "terminal" or "airport" in it and used to be offered as a new saved address every time.
+function _isAirportAddressText(a){
+  a=String(a||'');
+  if(/airport|terminal|hartsfield|maynard\s+h\.?\s+jackson|\bATL\b|concourse/i.test(a)) return true;
+  try{ if(typeof _looksLikeAirportText==='function' && _looksLikeAirportText(a)) return true; }catch(e){}
+  return false;
+}
 function _streetKey(a){
   var t=String(a||'').toLowerCase().trim(); if(!t) return '';
   t=t.split(',')[0];
@@ -24569,7 +24577,7 @@ function _streetKey(a){
 }
 function _otherDriverClientsAtAddress(addrs, thisClient, myOwner){
   var want={}; (addrs||[]).forEach(function(a){
-    if(!a || /airport|terminal|hartsfield/i.test(a)) return;
+    if(!a || _isAirportAddressText(a)) return;
     var k=_streetKey(a); if(k) want[k]=a;
   });
   if(!Object.keys(want).length) return [];
@@ -24738,7 +24746,7 @@ async function _qaMaybeSaveTypedAddresses(ride){
     [ride.pickup, ride.home].forEach(function(ad){
       if(!ad) return; var t=String(ad).trim(); var k=t.toLowerCase();
       if(!k || known[k] || cand.indexOf(t)>=0) return;
-      if(/airport|terminal|hartsfield|\bN Terminal\b|\bS Terminal\b/i.test(t)) return; // don't save airport addresses
+      if(_isAirportAddressText(t)) return; // don't save airport addresses (v1507: includes the International terminal's street, 2600 Maynard H Jackson Jr Blvd)
       cand.push(t);
     });
     for(var i=0;i<cand.length;i++){
