@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191507">
+<meta name="version" content="202608191499">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -5412,12 +5412,6 @@ async function processClientRequests(){
         +(r.clientEmail?'. '+r.clientEmail:'')
         +(r.notes?'. Notes: '+r.notes:'');
       if(!notifications[myDriverName]) notifications[myDriverName] = [];
-      // v1501: one bell entry per request per driver, even when the same driver has the app open on two phones at once.
-      if(notifications[myDriverName].some(function(n){ return n && n.clientRequestId===id; })){
-        if(_asOwner){ try{ if(!r.ownerNotified || typeof r.ownerNotified!=='object') r.ownerNotified = {}; r.ownerNotified[myLogin.toLowerCase()] = true; }catch(e){} _ownerIds.push(id); changed = true; }
-        else { reqs[id].status = 'processed'; _doneIds.push(id); changed = true; }
-        continue;
-      }
       // The full request rides along on the notification (v851) so tapping it can open the right
       // form already filled in. Previously only the id was stored, and the request itself lived
       // in a Firebase queue entry that gets marked processed moments later - so by the time the
@@ -5443,9 +5437,7 @@ async function processClientRequests(){
       // guard matched and dropped this silently - bell notification appeared, phone never buzzed.
       if(!_asOwner && typeof sendPushToDriver==='function') sendPushToDriver(myDriverName, '\ud83d\udccb New request via your booking link', kind+' from '+(r.clientName||'a client'), {type:'client_request', clientRequestId:id}, true);
       if(_asOwner){
-        // Saved addresses are applied by ONE person so Kat's and Morgan's phones never write the same address list at the same time:
-        // the driver whose link it was, or (when the sender is outside the office) the first name of the owner's office.
-        try{ var _sIn = _own.indexOf(USER_DRIVER_MAP[_matchLoginKey(r.loginName)])>=0; if((r.loginName||'').toLowerCase()===myLogin.toLowerCase() || (!_sIn && _own[0]===myDriverName)) _applyClientBookingRequestSideEffects(r); }catch(e){}
+        try{ _applyClientBookingRequestSideEffects(r); }catch(e){}
         try{ if(!r.ownerNotified || typeof r.ownerNotified!=='object') r.ownerNotified = {}; r.ownerNotified[myLogin.toLowerCase()] = true; }catch(e){}
         _ownerIds.push(id);
       } else {
@@ -12935,38 +12927,8 @@ function _showQuoteApproval(req){
   $('qap-edit').onclick=function(){ _closeQuoteApproval(); };
   $('qap-later').onclick=function(){ _closeQuoteApproval(); };
 }
-// v1501b: a request can be handled by one person. The first to open it claims it (an atomic write in the database, good for 30 minutes); once a ride
-// or quote is saved from it, it is marked handled by that person. Anyone opening it afterwards gets a pop-up naming who has it, and can still open it anyway.
-async function _bookingRequestGate(id){
-  try{
-    if(!id) return true;
-    var me = getMyDriverName(), r = (clientRequests||{})[id];
-    var nm = function(n){ return String(n||'').split(' ')[0] || 'Someone'; };
-    var ask = async function(title, msg){
-      return await showConfirmModal({ icon:'\u26a0\ufe0f', iconColor:'var(--gold)', iconBg:'#2a2a2a', title:title, message:msg,
-        buttons:[ {label:'Cancel', style:'neutral', value:false}, {label:'Open anyway', style:'primary', value:true} ] });
-    };
-    if(r && r.status==='scheduled' && r.handledBy && r.handledBy!==me){
-      return !!(await ask(nm(r.handledBy)+' has already handled this request', nm(r.handledBy)+' already scheduled this one'+(r.clientName?(' for '+r.clientName):'')+'. Opening it again could book the ride twice.'));
-    }
-    if(typeof fbRef!=='function') return true;
-    var res = await Promise.race([
-      fbRef('nda/kat/clientRequests/'+id+'/claim').transaction(function(cur){
-        if(cur && cur.by && cur.by!==me && Date.now()-(cur.at||0) < 30*60*1000) return;   // someone else has it: abort
-        return { by:me, at:Date.now() };
-      }),
-      new Promise(function(ok){ setTimeout(function(){ ok(null); }, 4000); })
-    ]);
-    if(res && res.committed===false){
-      var c = (res.snapshot && res.snapshot.val()) || {};
-      return !!(await ask(nm(c.by)+' is already working on this request', nm(c.by)+' opened this request a few minutes ago and is booking it. Opening it too could book the ride twice.'));
-    }
-  }catch(e){ console.warn('booking request gate', e); }
-  return true;
-}
-async function _openAndPrefillClientRequest(req){
+function _openAndPrefillClientRequest(req){
   if(!req) return;
-  if(req._id && !(await _bookingRequestGate(req._id))) return;
   if(req.requestType === 'quote'){
     nav('quote');
     setTimeout(function(){ try{ _prefillFromClientRequest(req); }catch(e){} try{ _showQuoteApproval(req); }catch(e){} }, 260);
@@ -24558,14 +24520,6 @@ async function _confirmIfPossibleDuplicate(prefix){
 // Compares the street part of the ride's addresses with every saved address of every client owned by someone
 // ELSE (the ride's own client and your own clients never trigger it). Airports are skipped. Same street address
 // = same number + street, ignoring case, St/Street style spellings, apartment/unit and city/state/zip.
-// v1507: true for any airport / terminal address, including the International terminal, whose street ("2600 Maynard H Jackson Jr Blvd") has no
-// "terminal" or "airport" in it and used to be offered as a new saved address every time.
-function _isAirportAddressText(a){
-  a=String(a||'');
-  if(/airport|terminal|hartsfield|maynard\s+h\.?\s+jackson|\bATL\b|concourse/i.test(a)) return true;
-  try{ if(typeof _looksLikeAirportText==='function' && _looksLikeAirportText(a)) return true; }catch(e){}
-  return false;
-}
 function _streetKey(a){
   var t=String(a||'').toLowerCase().trim(); if(!t) return '';
   t=t.split(',')[0];
@@ -24577,7 +24531,7 @@ function _streetKey(a){
 }
 function _otherDriverClientsAtAddress(addrs, thisClient, myOwner){
   var want={}; (addrs||[]).forEach(function(a){
-    if(!a || _isAirportAddressText(a)) return;
+    if(!a || /airport|terminal|hartsfield/i.test(a)) return;
     var k=_streetKey(a); if(k) want[k]=a;
   });
   if(!Object.keys(want).length) return [];
@@ -24746,7 +24700,7 @@ async function _qaMaybeSaveTypedAddresses(ride){
     [ride.pickup, ride.home].forEach(function(ad){
       if(!ad) return; var t=String(ad).trim(); var k=t.toLowerCase();
       if(!k || known[k] || cand.indexOf(t)>=0) return;
-      if(_isAirportAddressText(t)) return; // don't save airport addresses (v1507: includes the International terminal's street, 2600 Maynard H Jackson Jr Blvd)
+      if(/airport|terminal|hartsfield|\bN Terminal\b|\bS Terminal\b/i.test(t)) return; // don't save airport addresses
       cand.push(t);
     });
     for(var i=0;i<cand.length;i++){
@@ -30378,7 +30332,6 @@ async function _markBookingRequestHandled(){
   if(!id) return;
   try{
     if(!clientRequests || !clientRequests[id]) return;
-    try{ var _me = getMyDriverName(); clientRequests[id].handledBy = _me; clientRequests[id].handledAt = Date.now(); await storageSet('kat:clientRequests/'+id+'/handledBy', _me); await storageSet('kat:clientRequests/'+id+'/handledAt', Date.now()); }catch(e){}
     await _setRequestStatus(id, 'scheduled');
   }catch(e){ console.warn('mark booking request handled failed', e); }
 }
@@ -30440,9 +30393,8 @@ async function _showBookingRequestsModal(){
 // Reuses the exact same open-and-prefill flow a notification tap uses (nav to the right page,
 // open Quick Add if needed, then _prefillFromClientRequest — now a plain synchronous call,
 // not a second independently-timed operation, per the fix this tool exists because of).
-async function _openBookingRequestFromReview(id){
+function _openBookingRequestFromReview(id){
   var r = (clientRequests||{})[id]; if(!r) return;
-  if(!(await _bookingRequestGate(id))) return;
   var _req = {
     _id: id,
     requestType: r.requestType||'schedule',
@@ -41151,7 +41103,7 @@ function notifRoute(navData){
     if(_t==='client_request'){
       var _dName=getMyDriverName();
       var _match=_dName ? (notifications[_dName]||[]).find(function(x){ return x&&navData.clientRequestId&&x.clientRequestId===navData.clientRequestId; }) : null;
-      if(_match && _match.req){ if(!_match.req._id && _match.clientRequestId) _match.req._id = _match.clientRequestId; _openAndPrefillClientRequest(_match.req); return; }
+      if(_match && _match.req){ _openAndPrefillClientRequest(_match.req); return; }
       // The matching notification is gone (already handled, or from before this device last
       // synced) - no stale request to open, but say so rather than silently landing nowhere.
       try{ showToast('That request is no longer waiting \u2014 check Booking Requests'); }catch(e){}
