@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191518">
+<meta name="version" content="202608191519">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -16070,6 +16070,8 @@ function renderRideView(r){
       }catch(e){ return ''; }
     })()}
 
+    ${(function(){ try{ return _feeReceivedBannerHtml(r); }catch(e){ return ''; } })()}
+
     ${r.prepaid?`<div style="grid-column:1/-1;background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:.6rem .85rem;margin-bottom:.5rem;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;">
         <span style="color:#15803d;font-weight:800;font-size:.86rem;">\uD83D\uDCB5 Paid in advance \u2014 $${(+r.prepaid.amount||0).toFixed(2)} by ${escHtml(r.prepaid.method||'')}</span>
         <span style="font-size:.72rem;color:#166534;">Marked paid automatically after the ride.</span>
@@ -26624,6 +26626,28 @@ function _refreshAfterFeeChange(){
   try{ renderIncome(); }catch(e){}
   try{ renderDashIncome(); }catch(e){}
 }
+// v1519: a 15% fee that was marked RECEIVED can be unmarked from the ride card (it used to be possible only while it was still "awaiting
+// confirmation", or by marking the whole ride unpaid). Shown to the client owner (and admins) on a ride whose fee is recorded as received.
+function _feeReceivedBannerHtml(r){
+  if(!r || r.status==='cancelled' || r.status==='placeholder') return '';
+  var owner=_rideFeeOwner(r), drv=r.driver;
+  if(!owner || !drv || owner===drv) return '';
+  var fp=(typeof feePayments!=='undefined')?feePayments[owner+':recv:'+drv]:null;
+  if(!fp || (fp.paidRides||[]).indexOf(r.id)<0) return '';
+  var me=getMyDriverName();
+  if(me!==owner && !isAdmin()) return '';
+  var meth=(fp.paidRideMethod&&fp.paidRideMethod[r.id])||'';
+  return '<div style="grid-column:1/-1;background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:.5rem .85rem;margin-bottom:.5rem;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;">'
+    +'<span style="color:#15803d;font-weight:700;font-size:.84rem;">\u2713 15% fee received'+(meth?(' ('+escHtml(meth)+')'):'')+' \u2014 '+escHtml(String(owner).split(' ')[0])+'</span>'
+    +'<button onclick="event.stopPropagation();_unmarkFeeFromCard('+r.id+')" style="margin-left:auto;padding:.25rem .65rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.72rem;font-weight:700;cursor:pointer;">\u21a9 Unmark 15% received</button></div>';
+}
+async function _unmarkFeeFromCard(id){
+  var r=_rideById(id); if(!r) return;
+  var owner=_rideFeeOwner(r), drv=r.driver; if(!owner||!drv) return;
+  if(!await askConfirm('Unmark the 15% fee as received for this ride? It goes back to owed (the ride itself stays as it is).')) return;
+  await _feeUndoRide(owner, drv, r.id);
+  try{ openRideModal(r.id); }catch(e){}
+}
 async function _feeUndoRide(owner, driver, rideId){
   await _ensureFresh();
   const key=owner+':recv:'+driver; const fp=feePayments[key]; if(!fp) return;
@@ -26631,6 +26655,7 @@ async function _feeUndoRide(owner, driver, rideId){
   if(fp.pendingRidesAt){ delete fp.pendingRidesAt[rideId]; }
   if(fp.pendingMethod){ delete fp.pendingMethod[rideId]; }
   if(fp.paidRides){ const j=fp.paidRides.indexOf(rideId); if(j>=0) fp.paidRides.splice(j,1); }
+  if(fp.paidRideMethod){ delete fp.paidRideMethod[rideId]; }   // v1519
   // BUG FIX, reported directly with a screenshot: this used to also delete legacyPaidThrough
   // whenever paidRides became empty - but that marker is a completely separate, older
   // settlement mechanism covering a different, unrelated batch of rides entirely (anything dated
