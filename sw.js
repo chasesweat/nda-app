@@ -9,11 +9,11 @@
 
 // IMPORTANT: bump this version string on EVERY deploy. Changing sw.js's bytes is what makes
 // the browser reinstall the worker, wipe the old cache, and pull the newest app. (Paired with
-// app build 202608191499.)
+// app build 202608191517.)
 // VERSIONING RULE: the visible build number (hamburger menu, last 3 digits of index.html's
 // <meta name="version"> tag) is always this cache number PLUS 409. Bump both by exactly 1
 // together on every single deploy — never skip, never jump. Current: cache v993 = build 1402.
-const CACHE = 'nwda-cache-v1090';
+const CACHE = 'nwda-cache-v1108';
 
 // Take over immediately on install.
 self.addEventListener('install', function (e) {
@@ -176,7 +176,10 @@ self.addEventListener('notificationclick', function (e) {
   let url = './';
   try {
     const q = [];
-    if (data.rideId !== undefined && data.rideId !== null && data.rideId !== '') q.push('nride=' + encodeURIComponent(data.rideId));
+    if (data.rideId !== undefined && data.rideId !== null && data.rideId !== '') {
+      q.push('nride=' + encodeURIComponent(data.rideId));
+      if (data.type === 'assigned') q.push('ntype=assigned');   // v1513: a cold-start tap still knows it was an assignment
+    }
     else if (data.channel) q.push('nchan=' + encodeURIComponent(data.channel));
     else if (data.type) q.push('ntype=' + encodeURIComponent(data.type));
     if (data.clientRequestId) q.push('nreqid=' + encodeURIComponent(data.clientRequestId));

@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191499">
+<meta name="version" content="202608191517">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -205,6 +205,8 @@ input:disabled+.slider{opacity:.45;cursor:not-allowed;}
 .modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:200;align-items:center;justify-content:center;border-radius:16px;}
 #payment-modal{z-index:14500;}   /* must render above the mark-paid sequence's dynamically-built overlays (Log Miles, Session Summary, etc. all use z-index:14000), and above ride-modal specifically, which stays open underneath this whole flow and previously shared the same z-index:200 as this modal — letting DOM order alone decide which one painted on top instead of guaranteeing it. */
 .modal-overlay.show{display:flex;}
+/* v1515: the orange / red notice bars (offline, sending changes, stale data) sit in the background while a ride card or any other pop-up sheet is open, so they can never cover its Edit / Close buttons. They come back when the sheet closes. */
+body:has(.modal-overlay.show) #nda-offline-bar, body:has(.modal-overlay.show) #nda-stale-read-bar, body:has(.modal-overlay.show) #nda-stale-banner{display:none !important;}
 .modal{background:var(--white);border-radius:16px;padding:2rem;max-width:min(560px,95vw);width:94%;max-height:90vh;overflow-y:auto;overflow-x:hidden;}
 .modal h2{font-family:'Playfair Display',serif;font-size:1.3rem;margin-bottom:1.25rem;}
 .modal-footer{display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin-top:1.5rem;}
@@ -1005,7 +1007,7 @@ button.cancel-red:active{background:#b91c1c!important;border-color:#b91c1c!impor
     <div style="margin-bottom:.75rem;">
       <select id="cal-driver-select" onchange="switchCalTab(this.value)" style="width:100%;padding:.55rem .7rem;border:1.5px solid var(--light);border-radius:8px;font-family:'DM Sans',sans-serif;font-size:.9rem;font-weight:600;background:#fff;"></select>
     </div>
-    <input type="text" id="cal-search" name="cal-search-nofill" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 Search all rides — client, phone, driver, type…" oninput="calSearch()" style="width:100%;padding:.55rem .85rem;border:1.5px solid var(--light);border-radius:8px;font-family:'DM Sans',sans-serif;font-size:.88rem;margin-bottom:.75rem;box-sizing:border-box;" />
+    <input type="text" id="cal-search" name="cal-search-nofill" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 Search all rides — client, phone, driver, type, or \"cancelled\"…" oninput="calSearch()" style="width:100%;padding:.55rem .85rem;border:1.5px solid var(--light);border-radius:8px;font-family:'DM Sans',sans-serif;font-size:.88rem;margin-bottom:.75rem;box-sizing:border-box;" />
     <div id="cal-controls" style="display:flex;align-items:center;gap:.75rem;margin-bottom:.75rem;flex-wrap:wrap;">
       <div style="display:flex;align-items:center;gap:.5rem;flex-shrink:0;">
         <button onclick="calPrev()" class="btn-secondary" style="padding:.35rem .75rem;">←</button>
@@ -2765,14 +2767,24 @@ function _logCrash(kind, message, stack){
     }
   }catch(e){ /* logging a crash must never itself be able to crash */ }
 }
+// v1517: remember what was last tapped (button text / id / the start of its onclick), so an error that happens right after a tap says which
+// button it was (the 12/17 "Cannot read properties of null (reading 'remove')" came from an inline button handler with no way to tell which).
+document.addEventListener('click', function(ev){
+  try{
+    var t=ev.target; var b=(t&&t.closest)?(t.closest('button,a,[onclick],[role=button]')||t):t; if(!b) return;
+    var oc=(b.getAttribute&&b.getAttribute('onclick'))||'';
+    window._lastTap={ t:Date.now(), what:(((b.id?('#'+b.id+' '):'')+String(b.textContent||'').replace(/\s+/g,' ').trim().slice(0,40))+(oc?(' onclick='+oc.replace(/\s+/g,' ').slice(0,110)):'')).slice(0,220) };
+  }catch(e){}
+}, true);
+function _lastTapNote(){ try{ var lt=window._lastTap; return (lt && (Date.now()-lt.t)<2500) ? (' [just tapped: '+lt.what+']') : ''; }catch(e){ return ''; } }
 window.addEventListener('error', function(ev){
   // v1402: "ResizeObserver loop completed with undelivered notifications" is a harmless browser notice (nothing breaks), not a crash - keep it out of the log.
   if(/ResizeObserver loop/i.test(String(ev.message||''))) return;
-  _logCrash('error', ev.message, ev.error && ev.error.stack);
+  _logCrash('error', String(ev.message||'')+_lastTapNote(), ev.error && ev.error.stack);
 });
 window.addEventListener('unhandledrejection', function(ev){
   var r = ev.reason;
-  _logCrash('unhandledrejection', (r && r.message) || String(r), r && r.stack);
+  _logCrash('unhandledrejection', ((r && r.message) || String(r))+_lastTapNote(), r && r.stack);
 });
 
 // Direct report: someone was entering info and the app closed, losing everything typed.
@@ -3745,7 +3757,17 @@ function _renderOfflineBar(){
   try{ var _ol=_outboxList().concat(_gobList()); _pend=_ol.length; _old=_ol.some(function(x){ return _syncNow()-(x.editedAt||0)>4000; }); }catch(e){}
   // The red "couldn't load" banner (v1196) already covers a failed load and pauses changes; don't
   // stack a second, softer message on top of it.
+  if(!_pend) window._sendBarCount=null;   // v1515
   if((!offline && !(_pend>0 && _old)) || document.getElementById('nda-stale-banner')){ if(bar) bar.remove(); return; }
+  // v1515: the "Sending N changes..." notice only FLASHES (about 6 seconds, restarting when the number of waiting changes changes) and then goes
+  // away; sending keeps retrying in the background. Offline and stale-data notices still stay until they clear.
+  if(!offline){
+    var _now=Date.now();
+    if(window._sendBarCount!==_pend){ window._sendBarCount=_pend; window._sendBarSince=_now; }
+    var _left=6000-(_now-(window._sendBarSince||_now));
+    if(_left<=0){ if(bar) bar.remove(); return; }
+    clearTimeout(window._sendBarTimer); window._sendBarTimer=setTimeout(function(){ try{ _renderOfflineBar(); }catch(e){} }, _left+50);
+  } else { window._sendBarCount=null; }
   var asOf=_ridesAsOfLabel();
   // v1433: only claim "showing rides" when there actually are rides to show (an empty phone said "showing rides as of your last connection" over a blank calendar)
   var _haveSavedRides=false; try{ _haveSavedRides = !!asOf && Array.isArray(rides) && rides.length>0; }catch(e){}
@@ -5412,6 +5434,12 @@ async function processClientRequests(){
         +(r.clientEmail?'. '+r.clientEmail:'')
         +(r.notes?'. Notes: '+r.notes:'');
       if(!notifications[myDriverName]) notifications[myDriverName] = [];
+      // v1501: one bell entry per request per driver, even when the same driver has the app open on two phones at once.
+      if(notifications[myDriverName].some(function(n){ return n && n.clientRequestId===id; })){
+        if(_asOwner){ try{ if(!r.ownerNotified || typeof r.ownerNotified!=='object') r.ownerNotified = {}; r.ownerNotified[myLogin.toLowerCase()] = true; }catch(e){} _ownerIds.push(id); changed = true; }
+        else { reqs[id].status = 'processed'; _doneIds.push(id); changed = true; }
+        continue;
+      }
       // The full request rides along on the notification (v851) so tapping it can open the right
       // form already filled in. Previously only the id was stored, and the request itself lived
       // in a Firebase queue entry that gets marked processed moments later - so by the time the
@@ -5437,7 +5465,9 @@ async function processClientRequests(){
       // guard matched and dropped this silently - bell notification appeared, phone never buzzed.
       if(!_asOwner && typeof sendPushToDriver==='function') sendPushToDriver(myDriverName, '\ud83d\udccb New request via your booking link', kind+' from '+(r.clientName||'a client'), {type:'client_request', clientRequestId:id}, true);
       if(_asOwner){
-        try{ _applyClientBookingRequestSideEffects(r); }catch(e){}
+        // Saved addresses are applied by ONE person so Kat's and Morgan's phones never write the same address list at the same time:
+        // the driver whose link it was, or (when the sender is outside the office) the first name of the owner's office.
+        try{ var _sIn = _own.indexOf(USER_DRIVER_MAP[_matchLoginKey(r.loginName)])>=0; if((r.loginName||'').toLowerCase()===myLogin.toLowerCase() || (!_sIn && _own[0]===myDriverName)) _applyClientBookingRequestSideEffects(r); }catch(e){}
         try{ if(!r.ownerNotified || typeof r.ownerNotified!=='object') r.ownerNotified = {}; r.ownerNotified[myLogin.toLowerCase()] = true; }catch(e){}
         _ownerIds.push(id);
       } else {
@@ -6214,7 +6244,7 @@ async function _gobReplay(){
           _eb=_bm.base; _em=_bm.mine;
         }
         var sn=await _wt(fbRef('nda/'+e.path).once('value'), 10000, 'read'), srv=sn.val(); if(srv===undefined) srv=null;
-        var conf=[], res=_gMerge(srv, _eb, _em, e.path, conf);
+        var conf=[], res=_fbCleanKeys(_gMerge(srv, _eb, _em, e.path, conf));   // v1516: a queued change holding an invalid key (found on Kat's phone) is cleaned and sent instead of failing forever
         if(!_eq(res,srv)){ await _wt(fbRef('nda/'+e.path).set(res), 15000, 'write'); merged++; _bumpDataVersionForPath(e.path); }
         if(conf.length) notes.push(e.path+': kept the newer version of '+conf.slice(0,4).join(', ')+(conf.length>4?' …':''));
         done.push(e.path);
@@ -12245,7 +12275,7 @@ function addNotification(driverName, ride, action, customMsg, forceNow){
     else delete ride.driverNotifiedAt;   // a reassignment pushed further out must not keep an old clock
     // The push now carries the ride itself (v1211), so the driver's phone can hold it even if they
     // open the app later with no signal. See _pushRideSnapshot() for what's included and why.
-    sendPushToDriver(driverName, '🚗 New ride assigned — NWDA', `${ride.client} · ${fmtDateShort(ride.date)} ${ride.time||''}`, {rideId: ride.id, ride: _pushRideSnapshot(ride, driverName)});
+    sendPushToDriver(driverName, '🚗 New ride assigned — NWDA', `${ride.client} · ${fmtDateShort(ride.date)} ${ride.time||''}`, {rideId: ride.id, type:'assigned', ride: _pushRideSnapshot(ride, driverName)});   // v1513: type lets a tap open the Accept / Decline prompt
   } else if(action==='transfer_request'){
     sendPushToDriver(driverName, '⇄ Client transfer request — NWDA', msg, {type:'transfer_request'});
   } else if(action==='ride_rejected'){
@@ -12491,7 +12521,7 @@ function updateNotifBadge(){
     if(r.status!=='pending') return false;
     if(r.type==='admin_release') return isAdmin();
     if(r.type==='avail_override') return !!(dName && r.driverName===dName); // driver sees their own overrides
-    if(dName && r.fromDriver.includes(dName)) return true;
+    if(dName && (r.fromDriver||'').includes(dName)) return true;   // v1516: booking-request records have no fromDriver; this threw and stopped the badge / notification save
     if(isAdmin()) return !r.fromDriver || _transferAdminReady(r);
     return false;
   }).length;
@@ -12927,8 +12957,38 @@ function _showQuoteApproval(req){
   $('qap-edit').onclick=function(){ _closeQuoteApproval(); };
   $('qap-later').onclick=function(){ _closeQuoteApproval(); };
 }
-function _openAndPrefillClientRequest(req){
+// v1501b: a request can be handled by one person. The first to open it claims it (an atomic write in the database, good for 30 minutes); once a ride
+// or quote is saved from it, it is marked handled by that person. Anyone opening it afterwards gets a pop-up naming who has it, and can still open it anyway.
+async function _bookingRequestGate(id){
+  try{
+    if(!id) return true;
+    var me = getMyDriverName(), r = (clientRequests||{})[id];
+    var nm = function(n){ return String(n||'').split(' ')[0] || 'Someone'; };
+    var ask = async function(title, msg){
+      return await showConfirmModal({ icon:'\u26a0\ufe0f', iconColor:'var(--gold)', iconBg:'#2a2a2a', title:title, message:msg,
+        buttons:[ {label:'Cancel', style:'neutral', value:false}, {label:'Open anyway', style:'primary', value:true} ] });
+    };
+    if(r && r.status==='scheduled' && r.handledBy && r.handledBy!==me){
+      return !!(await ask(nm(r.handledBy)+' has already handled this request', nm(r.handledBy)+' already scheduled this one'+(r.clientName?(' for '+r.clientName):'')+'. Opening it again could book the ride twice.'));
+    }
+    if(typeof fbRef!=='function') return true;
+    var res = await Promise.race([
+      fbRef('nda/kat/clientRequests/'+id+'/claim').transaction(function(cur){
+        if(cur && cur.by && cur.by!==me && Date.now()-(cur.at||0) < 30*60*1000) return;   // someone else has it: abort
+        return { by:me, at:Date.now() };
+      }),
+      new Promise(function(ok){ setTimeout(function(){ ok(null); }, 4000); })
+    ]);
+    if(res && res.committed===false){
+      var c = (res.snapshot && res.snapshot.val()) || {};
+      return !!(await ask(nm(c.by)+' is already working on this request', nm(c.by)+' opened this request a few minutes ago and is booking it. Opening it too could book the ride twice.'));
+    }
+  }catch(e){ console.warn('booking request gate', e); }
+  return true;
+}
+async function _openAndPrefillClientRequest(req){
   if(!req) return;
+  if(req._id && !(await _bookingRequestGate(req._id))) return;
   if(req.requestType === 'quote'){
     nav('quote');
     setTimeout(function(){ try{ _prefillFromClientRequest(req); }catch(e){} try{ _showQuoteApproval(req); }catch(e){} }, 260);
@@ -12985,6 +13045,7 @@ function handleNotifClick(el){
     if(channel && channel!=='group') setTimeout(function(){ try{ switchChatChannel(channel); }catch(e){} }, 220);
     return;
   }
+  if(type==='assigned' && typeof rideId==='number' && _goToAcceptPrompt(rideId)) return;   // v1513
   if(_NOTIF_RIDE_TYPES[type] && typeof rideId==='number'){
     const ride=_rideById(rideId);
     if(ride){ nav("calendar"); setTimeout(function(){ openRideModal(rideId); },150); return; }
@@ -13561,10 +13622,10 @@ function buildCalTabs(){
 }
 
 // Build the week-view markup for a Sunday-start week into containerId.
-// The rides to show on one calendar day (dateStr 'YYYY-MM-DD'): not cancelled, visible to this viewer, narrowed by the driver filter
+// The rides to show on one calendar day (dateStr 'YYYY-MM-DD'): cancelled ones INCLUDED (v1510; callers count only the live ones), visible to this viewer, narrowed by the driver filter
 // (a function, a driver name, or none / 'group' for everyone), earliest first. v1276: the week view and the month view each built this.
 function _calDayRides(ds, driverFilter){
-  let dayRides=rides.filter(r=>r.date===ds && r.status!=='cancelled' && canSeeRide(r));
+  let dayRides=rides.filter(r=>r.date===ds && canSeeRide(r));   // v1510: cancelled rides stay on the calendar (stamped) so they can be found and reactivated
   if(typeof driverFilter==='function') dayRides=dayRides.filter(driverFilter);
   else if(driverFilter&&driverFilter!=='group') dayRides=dayRides.filter(r=>r.driver===driverFilter);
   dayRides.sort((a,b)=>(a.time||'').localeCompare(b.time||''));
@@ -13588,7 +13649,8 @@ function renderWeekView(containerId, weekStart, driverFilter){
     const isHoliday=_hol.is, holName=_hol.name, holFee=_hol.fee;
     const dayRides=_calDayRides(ds, driverFilter);
     const holBadge=isHoliday?`<span class="week-holiday">✨ ${holName} · +$${holFee}</span>`:'';
-    const countBadge=dayRides.length?`<span class="week-count">${dayRides.length} ride${dayRides.length>1?'s':''}</span>`:'<span class="week-count" style="opacity:.4;">No rides</span>';
+    const _liveN=dayRides.filter(r=>r.status!=='cancelled').length, _cxlN=dayRides.length-_liveN;
+    const countBadge=_liveN?`<span class="week-count">${_liveN} ride${_liveN>1?'s':''}${_cxlN?` <span style="color:#c0261b;font-weight:800;">· ${_cxlN} cancelled</span>`:''}</span>`:(_cxlN?`<span class="week-count" style="color:#c0261b;font-weight:800;">${_cxlN} cancelled</span>`:'<span class="week-count" style="opacity:.4;">No rides</span>');
     html+=`<div class="week-day${dayRides.length===0?' collapsed':''}">
       <div class="week-day-header" onclick="this.parentElement.classList.toggle('collapsed')">
         <div class="week-day-name">${DAY_SHORT[day.getDay()]}</div>
@@ -13619,7 +13681,8 @@ function renderWeekView(containerId, weekStart, driverFilter){
   const xxlBadge=(r.xxl&&r.vehicle2)?'<span style="font-size:.55rem;font-weight:700;background:#6b21a8;color:#fff;border-radius:3px;padding:1px 4px;margin-left:2px;">XXL</span>':'';
   const privateBadge=r.private?'<span style="font-size:.55rem;font-weight:700;background:#1b1330;color:#fff;border-radius:3px;padding:1px 4px;margin-left:2px;" title="Hidden from other drivers">🔒</span>':'';
   const pairBadge=_xxlPairChipHtml(r);
-              return `<div class="week-ride-card" style="border-color:${c};background:${c}66;" onclick="openRideModal(${r.id})">
+              const _cx=r.status==='cancelled';
+              return `<div class="week-ride-card" style="border-color:${c};background:${c}66;${_cx?'position:relative;overflow:hidden;':''}" onclick="openRideModal(${r.id})">${_cx?'<span style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-8deg);border:3px solid #c0261b;color:#c0261b;background:rgba(255,255,255,.6);font-weight:900;font-size:1.3rem;letter-spacing:.12em;padding:0 .55rem;border-radius:6px;pointer-events:none;z-index:2;">CANCELLED</span>':''}
                 <div style="display:flex;flex-direction:column;min-width:46px;">
                   <div class="week-ride-time" style="color:${tc};">${fmtTime12(r.time)||'—'}</div>
                   <div style="width:8px;height:8px;border-radius:50%;background:${c};margin-top:3px;"></div>
@@ -13662,7 +13725,7 @@ function renderMonthView(containerId, monthDate, driverFilter, jumpFn){
     const isToday=ds===today;
     const _hol=_holidayOn(ds);
     const isHoliday=_hol.is;
-    const dayRides=_calDayRides(ds, driverFilter);
+    const dayRides=_calDayRides(ds, driverFilter).slice().sort((a,b)=>((a.status==='cancelled')-(b.status==='cancelled')));   // v1510: live rides first, cancelled last (stable)
     const shown=dayRides.slice(0,3);
     const extra=dayRides.length-shown.length;
     const pills=shown.map(r=>{
@@ -13670,7 +13733,8 @@ function renderMonthView(containerId, monthDate, driverFilter, jumpFn){
       const check=r.confirmSent?'<span style="font-weight:900;">✓</span> ':'';
       const tc=contrastText(c);
       const lbl=r.status==='placeholder' ? `${r.time?fmtTime12(r.time)+' ':''}📌 Reserved` : `${r.time?fmtTime12(r.time)+' ':''}${(r.client||'').split(' ')[0]}`;
-      return `<div class="month-pill" style="background:${c};color:${tc};${r.newClient?'white-space:normal;':''}" title="${r.status==='placeholder'?('📌 Placeholder — '+(r.note||'no details yet')):((r.confirmSent?'✓ Confirmed · ':'')+(r.newClient?'★ New Client · ':'')+(r.client||'')+' · '+r.type+' · $'+r.price)}" onclick="event.stopPropagation();openRideModal(${r.id})">${check}${lbl}${r.newClient?`<br><span style="font-size:.52rem;font-weight:700;letter-spacing:.4px;opacity:.95;">New Client</span>`:''}</div>`;
+      const _cxm=r.status==='cancelled';
+      return `<div class="month-pill" style="background:${c};color:${tc};${r.newClient?'white-space:normal;':''}${_cxm?'opacity:.6;text-decoration:line-through;text-decoration-color:#c0261b;text-decoration-thickness:2px;border:1.5px solid #c0261b;':''}" title="${r.status==='placeholder'?('📌 Placeholder — '+(r.note||'no details yet')):((r.confirmSent?'✓ Confirmed · ':'')+(r.newClient?'★ New Client · ':'')+(r.client||'')+' · '+r.type+' · $'+r.price)}" onclick="event.stopPropagation();openRideModal(${r.id})">${check}${lbl}${r.newClient?`<br><span style="font-size:.52rem;font-weight:700;letter-spacing:.4px;opacity:.95;">New Client</span>`:''}</div>`;
     }).join('');
     const more=extra>0?`<div class="month-more">+${extra} more</div>`:'';
     const hol=isHoliday?`<span class="month-holiday" title="${_hol.name||'Holiday'} — $${_hol.fee} surcharge">✨ +$${_hol.fee}</span>`:'';
@@ -13743,7 +13807,7 @@ function calSearch(){
     ensureHistoryLoaded().then(function(ok){ if(!ok) calSearch(); });
   }
   let list=rides.filter(r=>{
-    const txt=`${r.client||''} ${r.driver||''} ${r.type||''} ${r.vehicle||''} ${r.phone||''}`.toLowerCase();
+    const txt=`${r.client||''} ${r.driver||''} ${r.type||''} ${r.vehicle||''} ${r.phone||''} ${r.status==='cancelled'?'cancelled canceled':''}`.toLowerCase();   // v1508: typing "cancelled" lists the cancelled rides
     return txt.includes(q) && canSeeRide(r);
   });
   if(calDriverFilter && calDriverFilter!=='group') list=list.filter(r=>r.driver===calDriverFilter);
@@ -13758,7 +13822,7 @@ function calSearch(){
       const check=r.confirmSent?'<span style="color:var(--green);font-weight:900;">✓ </span>':'';
       const tc=contrastText(c,0.4);
       const typeCls=(r.type==='AP RUN'||r.type==='AP PICK UP'||r.type==='AP ROUND TRIP')?'badge-ap':(r.type==='ROUND TRIP'?'badge-rt':'badge-pt');
-      return '<div onclick="openRideModal('+r.id+')" style="display:flex;align-items:center;gap:.85rem;padding:.7rem .85rem;border-radius:10px;margin-bottom:.5rem;background:'+c+'66;border:2px solid '+c+';cursor:pointer;flex-wrap:wrap;">'
+      return '<div onclick="openRideModal('+r.id+')" style="display:flex;align-items:center;gap:.85rem;padding:.7rem .85rem;border-radius:10px;margin-bottom:.5rem;background:'+c+'66;border:2px solid '+c+';cursor:pointer;flex-wrap:wrap;position:relative;overflow:hidden;">'+(r.status==='cancelled'?'<span style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-12deg);border:3px solid #c0261b;color:#c0261b;background:rgba(255,255,255,.55);font-weight:900;font-size:1.5rem;letter-spacing:.12em;padding:0 .6rem;border-radius:6px;pointer-events:none;opacity:.88;">CANCELLED</span>':'')
         +'<div style="width:6px;align-self:stretch;min-height:34px;border-radius:3px;background:'+c+';"></div>'
         +'<div style="min-width:58px;"><strong style="font-size:.82rem;color:'+tc+';">'+fmtDateShort(r.date)+'</strong><br><span style="font-size:.72rem;color:'+tc+';opacity:.78;">'+(fmtTime12(r.time)||'')+'</span></div>'
         // Reported: "why is the price all over the place" - it landed in a different spot on almost
@@ -13771,7 +13835,7 @@ function calSearch(){
         // different points) and binding the badge and price into ONE group pinned right with
         // margin-left:auto. They now wrap together or not at all, and the price is always the
         // last thing on the row.
-        +'<div style="flex:1 1 120px;min-width:0;"><div style="font-weight:600;font-size:.9rem;color:'+tc+';">'+check+escHtml(r.client||'—')+'</div><div style="font-size:.74rem;color:'+tc+';opacity:.78;">'+escHtml(driverShortName(r.driver))+(r.phone&&(currentUser&&(PROXY_MAP[currentUser.name]||USER_DRIVER_MAP[currentUser.name]||currentUser.name)===(r.createdBy?(PROXY_MAP[r.createdBy]||USER_DRIVER_MAP[r.createdBy]||r.createdBy):null)||(getMyDriverName()&&getMyDriverName()===r.driver))?' · <span style="white-space:nowrap;">'+escHtml(r.phone)+'</span>':'')+'</div></div>'
+        +'<div style="flex:1 1 120px;min-width:0;"><div style="font-weight:600;font-size:.9rem;color:'+tc+';">'+check+escHtml(r.client||'—')+(r.status==='cancelled'?' <span style="background:#b03a2e;color:#fff;font-size:.62rem;font-weight:800;padding:1px 6px;border-radius:6px;vertical-align:middle;">CANCELLED</span>':'')+'</div><div style="font-size:.74rem;color:'+tc+';opacity:.78;">'+escHtml(driverShortName(r.driver))+(r.phone&&(currentUser&&(PROXY_MAP[currentUser.name]||USER_DRIVER_MAP[currentUser.name]||currentUser.name)===(r.createdBy?(PROXY_MAP[r.createdBy]||USER_DRIVER_MAP[r.createdBy]||r.createdBy):null)||(getMyDriverName()&&getMyDriverName()===r.driver))?' · <span style="white-space:nowrap;">'+escHtml(r.phone)+'</span>':'')+'</div></div>'
         +'<div style="display:flex;align-items:center;gap:.5rem;margin-left:auto;flex-shrink:0;">'
           +'<span class="badge '+typeCls+'" style="white-space:nowrap;">'+escHtml((r.type||'')+apVehSuffix(r))+'</span>'+_xxlPairChipHtml(r)
           +'<div style="font-weight:600;white-space:nowrap;color:'+(tc==='#fff'?'#fff':'var(--green)')+';">$'+r.price+'</div>'
@@ -16006,7 +16070,7 @@ function renderRideView(r){
         <button onclick="event.stopPropagation();clearPrepaid(${r.id})" style="margin-left:auto;font-size:.72rem;font-weight:700;background:none;border:none;color:#b91c1c;text-decoration:underline;cursor:pointer;font-family:inherit;">Remove</button>
       </div>`:''}
     ${r.newClient?`<div style="grid-column:1/-1;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:8px;padding:.6rem .85rem;margin-bottom:.5rem;color:#92400e;font-weight:700;font-size:.84rem;">\u2605 New Client \u2014 first time with NWDA</div>`:''}
-    ${r.status==='cancelled'?`<div style="grid-column:1/-1;background:#fdecea;border:1.5px solid #e6a8a0;border-radius:8px;padding:.6rem .85rem;margin-bottom:.5rem;color:#b03a2e;font-weight:700;font-size:.9rem;">🚫 CANCELLED${r.cancelledBy?' · by '+escHtml(String(r.cancelledBy)):''} — tap “Reactivate Ride” below to restore.</div>`:''}
+    ${r.status==='cancelled'?`<div style="grid-column:1/-1;position:relative;overflow:hidden;background:#fdecea;border:1.5px solid #e6a8a0;border-radius:8px;padding:.9rem .85rem;margin-bottom:.5rem;color:#b03a2e;font-weight:700;font-size:.9rem;"><span style="position:absolute;right:.6rem;top:50%;transform:translateY(-50%) rotate(-10deg);border:3px solid #c0261b;color:#c0261b;background:rgba(255,255,255,.6);font-weight:900;font-size:1.2rem;letter-spacing:.1em;padding:0 .5rem;border-radius:6px;pointer-events:none;">CANCELLED</span>🚫 CANCELLED${r.cancelledBy?' · by '+escHtml(String(r.cancelledBy)):''} — tap “Reactivate Ride” below to restore.<button onclick="event.stopPropagation();_offerCancelText(${r.id})" style="position:relative;z-index:3;display:block;margin-top:.5rem;background:#b03a2e;color:#fff;border:none;border-radius:8px;padding:.45rem .8rem;font-weight:700;font-size:.8rem;cursor:pointer;">\uD83D\uDCAC ${r.cancelTextSentAt?'Text client again':'Text client about the cancellation'}</button></div>`:''}
     ${r.status==='paid'?`<div style="grid-column:1/-1;background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:.6rem .85rem;margin-bottom:.5rem;color:#15803d;font-weight:700;font-size:.9rem;">✅ CLIENT PAID${r.paidBy?' · marked by '+escHtml(String(r.paidBy)):''}${r.payment?' · <span style="font-weight:600;">'+escHtml(String(r.payment))+'</span>':''}<div style="margin-top:.4rem;font-weight:600;font-size:.78rem;"><button onclick="openPaymentModal(${r.id})" style="background:none;border:none;color:#15803d;text-decoration:underline;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:.78rem;padding:0;margin-right:.8rem;">Edit payment</button><button onclick="markRideUnpaid(${r.id})" style="background:none;border:none;color:#dc2626;text-decoration:underline;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:.78rem;padding:0;margin-right:.8rem;">Mark unpaid</button>${`<button onclick="shareReceiptDocument(${r.id})" style="background:none;border:none;color:#15803d;text-decoration:underline;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:.78rem;padding:0;">🧾 Send receipt (PDF)</button>`}</div></div>`:''}
     ${(()=>{
       // Unpaid-carryover: on an AP ride whose client has a prior completed-but-
@@ -16052,7 +16116,7 @@ function renderRideView(r){
         <i class="ti ti-clock" style="font-size:18px;color:var(--mid);margin-top:2px;" aria-hidden="true"></i>
         <div>
           <div style="font-size:.92rem;font-weight:600;">${fmtDate(r.date)}</div>
-          <div style="font-size:.88rem;color:var(--mid);">${fmtTime12(r.time)||'—'}${r.rt?' → '+fmtTime12(r.rt):''}</div>
+          <div style="font-size:.88rem;color:var(--mid);">${fmtTime12(r.time)||'—'}${(function(){ if(r.type!=='ROUND TRIP' && r.type!=='AP ROUND TRIP') return ''; var _t=_returnLegWhen(r).time; return _t?' → '+fmtTime12(_t):''; })()}</div>
         </div>
       </div>
     </div>
@@ -18391,6 +18455,50 @@ async function cancelRide(id){
   if(_cancelOk) window._pendingUnsavedRideIds.delete(r.id);
   refreshAllRideViews(r); setCancelBtn(true);
   showToast(_choice==='fee'?'Ride cancelled \u2014 $'+_feeAmt+' fee applied':'Ride cancelled \u2014 no fee');
+  try{ await _offerCancelText(r.id); }catch(e){ _swallowLog("offerCancelText",e); }   // v1511
+}
+// v1511: cancellation text to the CLIENT (and any extra numbers saved on the ride), same hand-off as the quote-received and
+// confirmation texts: the Messages app opens with the words filled in and the person taps send.
+function _cancelTextRecipients(r){
+  var out=[], seen={};
+  var add=function(raw){ if(!_looksLikePhone(raw)) return; var d=_phoneDigits(raw); if(!d||seen[d]) return; seen[d]=1; out.push(d); };
+  try{ add(clientPhoneFor(r)); }catch(e){ _swallowLog("cancelText phone",e); }
+  String(r.extraPhones||'').split(/[,;]/).forEach(function(x){ x=(x||'').trim(); if(!x) return; var ph=_extractPhone(x); if(ph) add(ph); });
+  return out;
+}
+function rideCancelText(r){
+  var first=String(r.client||'').trim().split(' ')[0]||'';
+  // v1512: signed by the CLIENT'S OWNER (not whoever is logged in); falls back to whoever scheduled the ride, then the driver.
+  var me=''; try{ me=getClientOwnerForRide(r)||''; }catch(e){ _swallowLog("cancelText owner",e); }
+  if(!me && r.createdBy) me=USER_DRIVER_MAP[r.createdBy]||'';
+  if(!me) me=(r.driver||'').trim()||getMyDriverName()||'';
+  var biz=''; try{ biz=_bizNameFor(me,me); }catch(e){}
+  var meShort=(DRIVER_PROFILES[me]&&DRIVER_PROFILES[me].displayName)||String(me).split(' ')[0]||'';
+  var when='';
+  try{
+    var pp=String(r.date||'').split('-');
+    if(pp.length===3) when=' on '+new Date(+pp[0],+pp[1]-1,+pp[2]).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
+  }catch(e){ _swallowLog("cancelText date",e); }
+  var at=r.time?(' at '+fmtTime12(r.time)):'';
+  return ('Hi '+first+', this is '+(meShort||'your driver')+(biz?(' with '+biz):'')+'. This text is to confirm that your ride'+when+at+' has been canceled. Thank you and have a great day.').replace(/^Hi ,/,'Hi,');
+}
+async function _offerCancelText(id){
+  var r=_rideById(id); if(!r) return;
+  var nums=_cancelTextRecipients(r);
+  if(!nums.length){ showToast('No phone number on file for this client','error'); return; }
+  var msg=rideCancelText(r);
+  var ch=await showConfirmModal({
+    icon:'💬', iconBg:'#3a2a10',
+    title:'Text the client?',
+    message:'Send '+(r.client||'the client')+' a text confirming the cancellation?\n\n“'+msg+'”'+(r.cancelTextSentAt?'\n\n(A cancellation text was already opened for this ride.)':''),
+    buttons:[{label:'No text',style:'neutral',value:'skip'},{label:'💬 Send text',style:'primary',value:'send'}]
+  });
+  if(ch!=='send') return;
+  _protectRide(r.id);
+  r.cancelTextSentAt=_syncNow();
+  try{ var ok=await saveRides(); if(ok) window._pendingUnsavedRideIds.delete(r.id); }catch(e){ _swallowLog("saveRides",e); }
+  var isiOS=/iPad|iPhone|iPod/.test(navigator.userAgent||'');
+  window.location.href='sms:'+nums.join(',')+(isiOS?'&':'?')+'body='+encodeURIComponent(msg);
 }
 async function reactivateRide(id){
   const r = _rideById(id); if(!r) return;
@@ -24520,6 +24628,14 @@ async function _confirmIfPossibleDuplicate(prefix){
 // Compares the street part of the ride's addresses with every saved address of every client owned by someone
 // ELSE (the ride's own client and your own clients never trigger it). Airports are skipped. Same street address
 // = same number + street, ignoring case, St/Street style spellings, apartment/unit and city/state/zip.
+// v1507: true for any airport / terminal address, including the International terminal, whose street ("2600 Maynard H Jackson Jr Blvd") has no
+// "terminal" or "airport" in it and used to be offered as a new saved address every time.
+function _isAirportAddressText(a){
+  a=String(a||'');
+  if(/airport|terminal|hartsfield|maynard\s+h\.?\s+jackson|\bATL\b|concourse/i.test(a)) return true;
+  try{ if(typeof _looksLikeAirportText==='function' && _looksLikeAirportText(a)) return true; }catch(e){}
+  return false;
+}
 function _streetKey(a){
   var t=String(a||'').toLowerCase().trim(); if(!t) return '';
   t=t.split(',')[0];
@@ -24531,7 +24647,7 @@ function _streetKey(a){
 }
 function _otherDriverClientsAtAddress(addrs, thisClient, myOwner){
   var want={}; (addrs||[]).forEach(function(a){
-    if(!a || /airport|terminal|hartsfield/i.test(a)) return;
+    if(!a || _isAirportAddressText(a)) return;
     var k=_streetKey(a); if(k) want[k]=a;
   });
   if(!Object.keys(want).length) return [];
@@ -24700,7 +24816,7 @@ async function _qaMaybeSaveTypedAddresses(ride){
     [ride.pickup, ride.home].forEach(function(ad){
       if(!ad) return; var t=String(ad).trim(); var k=t.toLowerCase();
       if(!k || known[k] || cand.indexOf(t)>=0) return;
-      if(/airport|terminal|hartsfield|\bN Terminal\b|\bS Terminal\b/i.test(t)) return; // don't save airport addresses
+      if(_isAirportAddressText(t)) return; // don't save airport addresses (v1507: includes the International terminal's street, 2600 Maynard H Jackson Jr Blvd)
       cand.push(t);
     });
     for(var i=0;i<cand.length;i++){
@@ -30332,6 +30448,7 @@ async function _markBookingRequestHandled(){
   if(!id) return;
   try{
     if(!clientRequests || !clientRequests[id]) return;
+    try{ var _me = getMyDriverName(); clientRequests[id].handledBy = _me; clientRequests[id].handledAt = Date.now(); await storageSet('kat:clientRequests/'+id+'/handledBy', _me); await storageSet('kat:clientRequests/'+id+'/handledAt', Date.now()); }catch(e){}
     await _setRequestStatus(id, 'scheduled');
   }catch(e){ console.warn('mark booking request handled failed', e); }
 }
@@ -30393,8 +30510,9 @@ async function _showBookingRequestsModal(){
 // Reuses the exact same open-and-prefill flow a notification tap uses (nav to the right page,
 // open Quick Add if needed, then _prefillFromClientRequest — now a plain synchronous call,
 // not a second independently-timed operation, per the fix this tool exists because of).
-function _openBookingRequestFromReview(id){
+async function _openBookingRequestFromReview(id){
   var r = (clientRequests||{})[id]; if(!r) return;
+  if(!(await _bookingRequestGate(id))) return;
   var _req = {
     _id: id,
     requestType: r.requestType||'schedule',
@@ -33618,13 +33736,24 @@ async function saveClientOwners(key){
 }
 async function loadClientOwners(){ try{ const d=await storageGet('kat:clientOwners'); if(d && typeof d==='object') clientOwners=d; }catch(e){ _swallowLog("load:kat:clientOwners",e); } }
 
-async function saveLockedMileage(){ try{ await storageSet('kat:lockedMileage', lockedMileage); }catch(e){ _swallowLog("storageSet",e); } }
+// v1516: Firebase refuses any key containing . $ # [ ] / (a locked route's address, e.g. "...neal ct., cu...", has a dot), and ONE bad key makes
+// the whole map write fail. _fbSafeKey (defined further up) makes a key safe; _fbCleanKeys returns a copy of a value with every object key made safe (and the
+// same object back, untouched, when nothing needed changing).
+function _fbCleanKeys(v){
+  if(!v || typeof v!=='object') return v;
+  var changed=false, out;
+  if(Array.isArray(v)){ out=v.map(function(x){ var y=_fbCleanKeys(x); if(y!==x) changed=true; return y; }); return changed?out:v; }
+  out={};
+  Object.keys(v).forEach(function(k){ var nk=_fbSafeKey(k), y=_fbCleanKeys(v[k]); if(nk!==k||y!==v[k]) changed=true; out[nk]=y; });
+  return changed?out:v;
+}
+async function saveLockedMileage(){ try{ lockedMileage=_fbCleanKeys(lockedMileage); await storageSet('kat:lockedMileage', lockedMileage); }catch(e){ _swallowLog("storageSet",e); } }
 async function loadLockedMileage(){ try{ const d=await storageGet('kat:lockedMileage'); if(d && typeof d==='object') lockedMileage=d; }catch(e){ _swallowLog("load:kat:lockedMileage",e); } }
 // Returns {meters, seconds} for a route if it's already locked in, or null if this route
 // has never been looked up before (or was reset via forceRecalcMileage).
 function getLockedRoute(origin, dest){
   try{
-    const key=_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'});
+    const key=_fbSafeKey(_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'}));
     const hit=lockedMileage[key];
     return (hit && isFinite(hit.meters)) ? hit : null;
   }catch(e){ return null; }
@@ -33633,7 +33762,7 @@ function getLockedRoute(origin, dest){
 // pattern as clientOwners and every other per-business map in the app.
 function setLockedRoute(origin, dest, meters, seconds){
   try{
-    const key=_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'});
+    const key=_fbSafeKey(_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'}));
     lockedMileage[key]={ meters:meters, seconds:seconds||0, ts:Date.now() };
     saveLockedMileage();
   }catch(e){ _swallowLog("saveLockedMileage",e); }
@@ -33643,7 +33772,7 @@ function setLockedRoute(origin, dest, meters, seconds){
 // small "Recalculate" action next to the mileage status line, scoped to just that route.
 function clearLockedRoute(origin, dest){
   try{
-    const key=_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'});
+    const key=_fbSafeKey(_dmKey({origins:[origin], destinations:[dest], travelMode:'DRIVING'}));
     delete lockedMileage[key];
     saveLockedMileage();
   }catch(e){ _swallowLog("saveLockedMileage",e); }
@@ -41081,12 +41210,32 @@ function _notifLandHome(navData){
     else if(navData && navData.body){ try{ showToast(String(navData.body).slice(0,140)); }catch(_e){} }
   }catch(e){ _swallowLog('notifLandHome',e); }
 }
+// v1513: a "new ride assigned" notification (push tap or bell tap) goes to the Accept / Decline prompt on Home, not the ride card.
+// Returns true when it handled it; false (ride already answered, not mine, or gone) so the caller opens the ride card as before.
+function _goToAcceptPrompt(rideId){
+  try{
+    var r=_rideById(rideId); var me=getMyDriverName();
+    if(!r || !me || r.driver!==me || r.driverResponse!=='pending' || r.status==='cancelled') return false;
+    nav('dashboard');
+    var tries=0;
+    (function look(){
+      tries++;
+      var box=document.getElementById('dash-pending-accept');
+      if(!(box && box.firstChild) && tries<8){ try{ renderDashPendingAccept(); }catch(e){} setTimeout(look,200); return; }
+      if(!box) return;
+      try{ box.scrollIntoView({behavior:'smooth',block:'center'}); }catch(e){ box.scrollIntoView(); }
+      try{ box.style.transition='box-shadow .4s'; box.style.boxShadow='0 0 0 3px #1d4ed8'; setTimeout(function(){ box.style.boxShadow=''; },2200); }catch(e){}
+    })();
+    return true;
+  }catch(e){ _swallowLog('goToAcceptPrompt',e); return false; }
+}
 function notifRoute(navData){
   if(!navData) return;
   try{
     if(navData.rideId!==undefined && navData.rideId!==null && navData.rideId!==''){
       const _rid=navData.rideId;
       const _r=_rideById(_rid);
+      if((navData.type==='assigned' || navData.ride) && _goToAcceptPrompt(_rid)) return;   // v1513
       nav('calendar');
       if(_r){ setTimeout(function(){ try{ openRideModal(_r.id); }catch(e){} }, 300); }
       return;
@@ -41103,7 +41252,7 @@ function notifRoute(navData){
     if(_t==='client_request'){
       var _dName=getMyDriverName();
       var _match=_dName ? (notifications[_dName]||[]).find(function(x){ return x&&navData.clientRequestId&&x.clientRequestId===navData.clientRequestId; }) : null;
-      if(_match && _match.req){ _openAndPrefillClientRequest(_match.req); return; }
+      if(_match && _match.req){ if(!_match.req._id && _match.clientRequestId) _match.req._id = _match.clientRequestId; _openAndPrefillClientRequest(_match.req); return; }
       // The matching notification is gone (already handled, or from before this device last
       // synced) - no stale request to open, but say so rather than silently landing nowhere.
       try{ showToast('That request is no longer waiting \u2014 check Booking Requests'); }catch(e){}
