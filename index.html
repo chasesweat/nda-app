@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191521">
+<meta name="version" content="202608191523">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -36619,18 +36619,32 @@ async function handleFeePaidChange(cb){
   // doesn't argue against a full refresh here - the re-render happens either way.
   _refreshAfterFeeChange();
 }
-async function _unmarkSettledFee(kind, a, b, c){
-  if(kind==='ride'){
-    if(!await askConfirm('Unmark this 15% fee as received? It goes back to owed.')) return;
-    await _feeUndoRide(a, b, c);   // a = owner (me), b = driver, c = ride id
-  } else {
-    var fp=feePayments[a]; if(!fp) return;
-    if(!await askConfirm('This fee was checked off for the whole period. Unmark it? Every ride in it goes back to owed.')) return;
+async function _unmarkSettledFee(kind, name, rid){
+  // v1523: 'one' = just that ride; 'all' = every settled ride of that driver in the period shown.
+  const me=getMyDriverName(); const key=me+':recv:'+name;
+  const list=(window._feeSettledList||[]).filter(e=>e.dir==='recv' && e.name===name);
+  const targets = kind==='all' ? list : list.filter(e=>String(e.rid)===String(rid));
+  if(!targets.length) return;
+  const msg = kind==='all' ? 'Mark all '+targets.length+' of '+String(name).split(' ')[0]+"'s fees in this period as unpaid? They go back to owed." : 'Mark this 15% fee as unpaid? It goes back to owed.';
+  if(!await askConfirm(msg)) return;
+  await _ensureFresh();
+  const fp=feePayments[key]; if(!fp) return;
+  fp.paidRides = fp.paidRides||[]; fp.paidRideMethod = fp.paidRideMethod||{};
+  if(fp.paid){
+    // Period-wide checkmark: turn it into per-ride records for the rides that checkmark covered in this period, so ONE can be unmarked without the rest.
+    list.forEach(e=>{ if(fp.paidRides.indexOf(e.rid)<0){ fp.paidRides.push(e.rid); if(!fp.paidRideMethod[e.rid]) fp.paidRideMethod[e.rid]=e.method==='Method not set'?(fp.method||''):e.method; } });
     fp.paid=false; fp.paidAt=null;
-    await saveFeePayments(a); _refreshAfterFeeChange();
-    showToast('\u21a9 Unmarked \u2014 back to owed');
   }
-  try{ var _r=getIncomeDateRange(); renderFinderFees(getMyDriverName(), _r.start, _r.end); }catch(e){ _swallowLog('unmarkSettledFee',e); }
+  targets.forEach(e=>{
+    const j=fp.paidRides.indexOf(e.rid); if(j>=0) fp.paidRides.splice(j,1);
+    delete fp.paidRideMethod[e.rid];
+    if(fp.pendingRides){ const i=fp.pendingRides.indexOf(e.rid); if(i>=0) fp.pendingRides.splice(i,1); }
+    if(fp.pendingMethod) delete fp.pendingMethod[e.rid];
+    if(fp.pendingRidesAt) delete fp.pendingRidesAt[e.rid];
+  });
+  await saveFeePayments(key); _refreshAfterFeeChange();
+  showToast('\u21a9 Unmarked \u2014 back to owed');
+  try{ var _r=getIncomeDateRange(); renderFinderFees(me, _r.start, _r.end); }catch(e){ _swallowLog('unmarkSettledFee',e); }
 }
 async function handleFeeMethodChange(sel){
   const row=sel.closest('[data-dname]'); if(!row) return;
@@ -36680,7 +36694,7 @@ function renderFinderFees(dName, start, end){
     // blanket) would have still shown up here as owed.
     if(owner===dName){ const _sk=dName+':recv:'+driver; const _sf=feePayments[_sk]||{}; if(_feeWaivedForRide(_sf, r)) return;
       // Already settled (checked off here, or marked paid ride-by-ride from the dashboard): not owed any more - it is EARNED, and counted under the payment method chosen.
-      if(_sf.paid || (_sf.paidRides||[]).indexOf(r.id)>=0){
+      if((_sf.paid && !(_sf.paidRides&&_sf.paidRides.length)) || (_sf.paidRides||[]).indexOf(r.id)>=0){   // v1523: a pair-wide flag no longer settles rides when per-ride records exist
         // v1520: the method recorded for THIS ride (paidRideMethod, written by the dashboard / ride-card "Received" flow) wins; the pair-level
         // dropdown on this page is only the fallback. Before, only the pair-level one was read, so every fee recorded ride-by-ride said "Method not set".
         const _m=(_sf.paidRideMethod&&_sf.paidRideMethod[r.id])||_sf.method||'Method not set';
@@ -36689,7 +36703,7 @@ function renderFinderFees(dName, start, end){
         return; }
       const k=driver; (owedToMe[k]=owedToMe[k]||{fare:0,fee:0,count:0}); owedToMe[k].fare+=fare; owedToMe[k].fee+=fee; owedToMe[k].count++; }
     if(driver===dName){ const _sk=dName+':owe:'+owner; const _sf=feePayments[_sk]||{}; if(_feeWaivedForRide(_sf, r)) return;
-      if(_sf.paid || (_sf.paidRides||[]).indexOf(r.id)>=0){
+      if((_sf.paid && !(_sf.paidRides&&_sf.paidRides.length)) || (_sf.paidRides||[]).indexOf(r.id)>=0){   // v1523: a pair-wide flag no longer settles rides when per-ride records exist
         const _alt=feePayments[owner+':recv:'+dName]||{};
         const _m=(_sf.paidRideMethod&&_sf.paidRideMethod[r.id])||(_alt.paidRideMethod&&_alt.paidRideMethod[r.id])||_sf.method||'Method not set';
         settledOwe[_m]=(settledOwe[_m]||0)+fee;
@@ -36740,6 +36754,7 @@ function renderFinderFees(dName, start, end){
   const totSettledRecv = Object.values(settledRecv).reduce((a,v)=>a+v,0), totSettledOwe = Object.values(settledOwe).reduce((a,v)=>a+v,0);
 
   // v1520: the settled entries, each with an Unmark button (a settled entry no longer has its Paid? checkbox, so this is where it is undone).
+  window._feeSettledList = settledList;
   const _settledListHtml = settledList.length ? (()=>{
     settledList.sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const rowsH = settledList.map(e=>{
@@ -36751,20 +36766,17 @@ function renderFinderFees(dName, start, end){
       return `<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-top:1px solid var(--light);flex-wrap:wrap;">
         <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${e.dir==='recv'?'From':'To'} ${escHtml(String(e.name).split(' ')[0])} \u00b7 ${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} \u00b7 ${escHtml(e.method)}</div></div>${btn}</div>`;
     }).join('');
-    const groups={}; settledList.forEach(e=>{ const k=e.dir+'|'+e.name; (groups[k]=groups[k]||{dir:e.dir,name:e.name,items:[]}).items.push(e); });
+    const groups={}; settledList.filter(e=>e.dir==='recv').forEach(e=>{ const k=e.dir+'|'+e.name; (groups[k]=groups[k]||{dir:e.dir,name:e.name,items:[]}).items.push(e); });
     const gH = Object.keys(groups).sort().map(k=>{ const g=groups[k]; const tot=g.items.reduce((t,e)=>t+e.fee,0);
       const rowsG = g.items.map(e=>{
-        const btn = (e.dir==='recv' && e.perRide)
-          ? `<button onclick="_unmarkSettledFee('ride','${escAttr(dName)}','${escAttr(e.name)}',${_feeIdArg(e.rid)})" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark unpaid</button>`
-          : (e.pairKey && feePayments[e.pairKey] && feePayments[e.pairKey].paid && !e.perRide)
-            ? `<button onclick="_unmarkSettledFee('pair','${escAttr(e.pairKey)}')" title="Checked off for the whole period: unmarking reopens every ride of ${escAttr(String(e.name).split(' ')[0])} in it" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark all unpaid</button>`
-            : `<span style="font-size:.68rem;color:var(--mid);">${e.dir==='owe'?'confirmed by '+escHtml(String(e.name).split(' ')[0]):''}</span>`;
+        const btn = `<button onclick="_unmarkSettledFee('one','${escAttr(e.name)}',${_feeIdArg(e.rid)})" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark unpaid</button>`;
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-top:1px solid var(--light);flex-wrap:wrap;">
           <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} \u00b7 ${escHtml(e.method)}</div></div>${btn}</div>`;
       }).join('');
-      return `<details style="margin-top:.35rem;border:1px solid var(--light);border-radius:8px;padding:.3rem .55rem;"><summary style="font-size:.8rem;font-weight:700;cursor:pointer;">${escHtml(g.name)} <span style="font-weight:500;color:var(--mid);">\u2014 ${g.dir==='recv'?'paid you':'you paid'} $${tot.toFixed(2)} (${g.items.length} ride${g.items.length===1?'':'s'})</span></summary>${rowsG}</details>`;
+      return `<details style="margin-top:.35rem;border:1px solid var(--light);border-radius:8px;padding:.3rem .55rem;"><summary style="font-size:.8rem;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;"><span>${escHtml(g.name)} <span style="font-weight:500;color:var(--mid);">\u2014 paid you $${tot.toFixed(2)} (${g.items.length} ride${g.items.length===1?'':'s'})</span></span><button onclick="event.preventDefault();event.stopPropagation();_unmarkSettledFee('all','${escAttr(g.name)}')" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark all unpaid</button></summary>${rowsG}</details>`;
     }).join('');
-    return `<div style="margin-top:.5rem;font-size:.74rem;font-weight:700;color:var(--mid);">By driver \u2014 tap a name to see the rides and mark one unpaid</div>${gH}`;
+    if(!gH) return '';
+    return `<div style="margin-top:.5rem;font-size:.74rem;font-weight:700;color:var(--mid);">By driver \u2014 fees paid to you; tap a name to see the rides and mark one unpaid</div>${gH}`;
   })() : '';
 
   let html = `<div style="background:var(--white);border:1.5px solid var(--light);border-radius:12px;padding:1rem;margin-bottom:1.25rem;">
