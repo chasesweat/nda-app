@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191523">
+<meta name="version" content="202608191528">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -7067,6 +7067,11 @@ function _rideFinderFee(r){
     var ov=parseFloat(r.feeOverride);
     if(isFinite(ov)) return Math.round(ov*100)/100;
   }
+  // v1528: "fare = driver's cost + 15%" (outside-driver rides): the fee is the 15% that was ADDED, i.e. fare - fare/1.15 (about 13.04% of the fare), not 15% of the fare.
+  if(r.feeMode==='costplus'){
+    var _pr=parseFloat(r.price)||0;
+    return Math.round((_pr-_pr/(1+clientFeeRate()))*100)/100;
+  }
   return Math.round((parseFloat(r.price)||0)*clientFeeRate()*100)/100;
 }
 function fuelRate(){ return fuelPct()/100; } function clientFeePct(){ var p=parseFloat(globalSettings&&globalSettings.clientFeePct); return (isFinite(p)&&p>=0)?p:15; } function clientFeeRate(){ return clientFeePct()/100; }
@@ -11944,7 +11949,7 @@ async function _setRideDriverQuick(r,newDriver){
   if(newDriver && !driverSubActive(newDriver)){ showToast(newDriver.split(' ')[0]+'\u2019s subscription isn\u2019t active \u2014 they can\u2019t be scheduled','error'); return false; }
   _protectRide(r.id);
   r.driver=newDriver;
-  delete r.outsideDriver; delete r.outsideDriverPhone;
+  delete r.outsideDriver; delete r.outsideDriverPhone; delete r.feeMode;
   if(oldDriver){ try{ _clearUnreadAssignedNotif(oldDriver, r.id); }catch(e){} }
   if(newDriver) addNotification(newDriver, r, 'assigned');
   touchRide(r, newDriver ? 'assigned to '+newDriver.split(' ')[0] : 'unassigned');
@@ -25463,6 +25468,7 @@ function _promptOutsideDriverAssign(rideId){
     +'<div style="font-size:.8rem;color:#64748b;margin-bottom:.9rem;line-height:1.45;">For someone covering this ride who isn\u2019t part of the group. They won\u2019t get app notifications or show up in dispatch pay - text them the ride details yourself once assigned.</div>'
     +'<div class="form-group" style="margin-bottom:.7rem;"><label>Name</label><input type="text" id="od-name" placeholder="e.g. Marcus Bell" autocomplete="off" /></div>'
     +'<div class="form-group" style="margin-bottom:1rem;"><label>Phone <span style="font-weight:600;color:var(--mid);font-size:.72rem;">(optional)</span></label><input type="tel" id="od-phone" placeholder="e.g. 678-555-0199" autocomplete="off" /></div>'
+    +'<label style="display:flex;align-items:flex-start;gap:.5rem;font-size:.8rem;color:#334155;line-height:1.4;margin-bottom:.8rem;cursor:pointer;"><input type="checkbox" id="od-costplus" style="width:auto;margin:.15rem 0 0;" /> <span>The fare is this driver\u2019s cost <b>plus '+clientFeePct()+'%</b> <span style="color:#64748b;">(my fee is then the '+clientFeePct()+'% I added, not '+clientFeePct()+'% of the total)</span></span></label>'
     +'<div id="od-error" style="color:#dc2626;font-size:.78rem;margin-bottom:.6rem;"></div>'
     +'<div style="display:flex;gap:.5rem;">'
     +'<button onclick="document.getElementById(\'outside-driver-overlay\').remove()" style="flex:1;padding:.65rem;background:#f1f5f9;color:#475569;border:none;border-radius:8px;font-family:inherit;font-size:.86rem;font-weight:600;cursor:pointer;">Cancel</button>'
@@ -25487,6 +25493,7 @@ async function _applyOutsideDriverAssign(rideId){
   r.driver=name;
   r.outsideDriver=true;
   r.outsideDriverPhone=phone||'';
+  var _cp=document.getElementById('od-costplus'); if(_cp && _cp.checked) r.feeMode='costplus'; else delete r.feeMode;
   if(oldDriver && oldDriver!==name){
     try{ _clearUnreadAssignedNotif(oldDriver, r.id); }catch(e){}
   }
@@ -25535,7 +25542,7 @@ async function assignDriver(){
   r.driver=newDriver;
   // Reassigning to someone actually in the group clears any earlier outside-driver flag - it
   // only ever describes whoever is CURRENTLY on the ride, never a driver who's since moved on.
-  delete r.outsideDriver; delete r.outsideDriverPhone;
+  delete r.outsideDriver; delete r.outsideDriverPhone; delete r.feeMode;
   // Clear the PREVIOUS driver's "new ride assigned" notification. Reported directly: a bell
   // notification for a ride that, when opened, was assigned to someone else entirely - and the
   // ride's own history showed it had never been the reader's. Nothing anywhere removed these,
@@ -26054,7 +26061,7 @@ function _wrapUpRideRowHtml(r, inPopup){
       +'<span style="flex:1;min-width:0;font-size:.85rem;color:var(--black);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+escHtml(r.client||'\u2014')+' <span style="color:var(--mid);font-size:.72rem;">'+escHtml(r.type||'')+'</span></span>'
       +'<span style="font-size:.82rem;font-weight:700;color:var(--green);">$'+(r.price||0)+'</span>'
       +'<button onclick="event.stopPropagation();flagRideCautious('+r.id+')" title="Flag this client as cautious" style="padding:.3rem .55rem;background:none;border:1.5px solid #d97706;color:#d97706;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u26A0\uFE0F</button>'
-      +(r.outsideDriver
+      +(false
         ? '<button onclick="event.stopPropagation();'+act+'_outsideRideWrapUp('+r.id+')'+(inPopup?";document.getElementById('driver-wrapup-overlay').remove();":'')+'" title="The client paid the outside driver directly. This records the 15% to the client owner." style="padding:.3rem .7rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">15% '+(function(){ try{ var f=_rideFinderFee(r); return f>0?'$'+(Math.round(f*100)/100):'received'; }catch(_e){ return 'received'; } })()+' received</button>'
         : '<button onclick="event.stopPropagation();'+act+'toggleRidePaid('+r.id+')'+(inPopup?";document.getElementById('driver-wrapup-overlay').remove();":'')+'" style="padding:.3rem .7rem;background:#b5651d;color:#fff;border:none;border-radius:8px;font-family:\'DM Sans\',sans-serif;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">Mark paid</button>')
       +'</div>';
@@ -26107,22 +26114,84 @@ function renderDashNeedsAttention(){
     // that had just gone past midnight could not be opened or marked paid from the dashboard.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
     var _naOut=_na.filter(function(r){ return r.outsideDriver; }), _naAcct=_na.filter(function(r){ return !r.outsideDriver; });
-    if(_naOut.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#7c3aed;margin:.5rem 0 .2rem;">Outside driver \u2014 the client pays the driver, so only the 15% is left to record</div>' + _naOut.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
+    if(false) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#7c3aed;margin:.5rem 0 .2rem;">Outside driver \u2014 the client pays the driver, so only the 15% is left to record</div>' + _naOut.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
     if(_naAcct.length) bodyHtml += '<div style="font-size:.7rem;font-weight:700;color:#b5651d;margin:.5rem 0 .2rem;">Driver has no app account yet \u2014 only you can wrap these up</div>' + _naAcct.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
   } else {
     // Just your own rides - a flat list, same as always, no driver grouping or popup needed.
     bodyHtml = overdue.slice(0,15).map(function(r){ return _wrapUpRideRowHtml(r, false); }).join('');
   }
 
-  box.innerHTML='<div style="background:#fff8ec;border:1.5px solid #f3c98a;border-radius:12px;padding:1rem;">'
+  var _wrapCount = overdue.length + _na.filter(function(r){ return !r.outsideDriver; }).length;
+  var _outCard = (isAdmin() && _naOut.length) ? _outsideFeeCardHtml(_naOut) : '';
+  var _wrapCard = (_wrapCount || companyCount || !_outCard) ? ('<div style="background:#fff8ec;border:1.5px solid #f3c98a;border-radius:12px;padding:1rem;">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.4rem;">'
-    +'<span style="font-size:.74rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#b5651d;">\u26A0\uFE0F '+((overdue.length||_na.length) ? ('Rides to wrap up \u00b7 '+(overdue.length+_na.length)) : 'Team rides to wrap up')+'</span>'
+    +'<span style="font-size:.74rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#b5651d;">\u26A0\uFE0F '+(_wrapCount ? ('Rides to wrap up \u00b7 '+_wrapCount) : 'Team rides to wrap up')+'</span>'
     +(overdue.length>1?'<button onclick="markAllPrevPaid()" style="background:#b5651d;color:#fff;border:none;border-radius:8px;padding:.4rem .8rem;font-family:inherit;font-size:.76rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u2713 Mark all paid</button>':'')
     +(isAdmin() && companyCount ? '<button onclick="markAllPastRidesPaidAdmin()" style="margin-left:.4rem;background:none;border:1.5px solid #b91c1c;color:#b91c1c;border-radius:8px;padding:.35rem .7rem;font-family:inherit;font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u26a0\ufe0f Mark ALL '+companyCount+' team rides paid</button>' : '')
     +'</div>'
     +'<div style="font-size:.75rem;color:var(--mid);margin-bottom:.5rem;line-height:1.45;">Past or completed rides you haven\u2019t marked paid yet. Open one to mark it paid and record how the client paid\u2014or <b>Mark all paid</b> to clear them all at once (this skips miles &amp; tip; add those anytime in Income).'+(isAdmin()?' Tap <b>Mark ALL</b> to pick which drivers and see their rides.':'')+'</div>'
     +bodyHtml
-    +'</div>';
+    +'</div>') : '';
+  box.innerHTML = _wrapCard + (_wrapCard && _outCard ? '<div style="height:.75rem;"></div>' : '') + _outCard;
+}
+// v1524: the outside-driver 15% to record is its own dashboard card (it was mixed into "Rides to wrap up", so the two kinds of work looked like one).
+function _outsideFeeCardHtml(list){
+  var rowsH=list.slice(0,15).map(function(r){
+    var fee=0; try{ fee=_rideFinderFee(r)||0; }catch(_e){}
+    var feeTxt = fee>0 ? '$'+(Math.round(fee*100)/100).toFixed(2) : '';
+    return '<div style="padding:.6rem 0;border-top:1px solid #dccdf7;">'
+      +'<div style="display:flex;align-items:flex-start;gap:.5rem;">'
+      +'<div onclick="openRideModal('+r.id+')" style="flex:1;min-width:0;cursor:pointer;">'
+      +'<div style="font-size:.92rem;font-weight:700;color:var(--black);line-height:1.25;">'+escHtml(r.client||'\u2014')+'</div>'
+      +'<div style="font-size:.74rem;color:var(--mid);line-height:1.4;">'+fmtDateShort(r.date)+' \u00b7 '+escHtml(r.type||'')+' \u00b7 '+escHtml(r.driver||'outside driver')+' \u00b7 fare $'+(r.price||0)+(r.feeMode==='costplus'?' (cost + 15%)':'')+'</div></div>'
+      +'<button onclick="event.stopPropagation();_outsideRideWrapUp('+r.id+')" style="padding:.4rem .7rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-family:inherit;font-size:.76rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u2713 Received'+(feeTxt?' '+feeTxt:'')+'</button>'
+      +'<button onclick="event.stopPropagation();var m=document.getElementById(\'ofm-'+r.id+'\');if(m)m.style.display=(m.style.display===\'none\'?\'block\':\'none\');" title="More" aria-label="More" style="padding:.35rem .55rem;background:none;border:1.5px solid #c4b5fd;color:#7c3aed;border-radius:8px;font-family:inherit;font-size:1rem;font-weight:800;line-height:1;cursor:pointer;">\u22ee</button>'
+      +'</div>'
+      +'<div id="ofm-'+r.id+'" style="display:none;margin-top:.4rem;background:#fff;border:1.5px solid #c4b5fd;border-radius:8px;overflow:hidden;"><div style="padding:.35rem .6rem;font-size:.68rem;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:#6d28d9;">Waive the 15%</div>'
+      +'<button onclick="event.stopPropagation();editRideFeeAmount('+r.id+')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">\u270e Change the fee amount</button>'
+      +'<button onclick="event.stopPropagation();_toggleCostPlus('+r.id+')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">'+(r.feeMode==='costplus'?'\u21a9 Fee = 15% of the fare':'Fare = driver\u2019s cost + 15%')+'</button>'
+      +'<div style="padding:.35rem .6rem .1rem;font-size:.68rem;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:#6d28d9;border-top:1px solid #ede7ff;">Or waive it</div>'
+      +'<button onclick="event.stopPropagation();_outsideRideWaive('+r.id+',\'ride\')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">This ride only</button><button onclick="event.stopPropagation();_outsideRideWaive('+r.id+',\'day\')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">All of this driver\u2019s rides today</button><button onclick="event.stopPropagation();_outsideRideWaive('+r.id+',\'week\')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">All of this driver\u2019s rides this week</button><button onclick="event.stopPropagation();_outsideRideWaive('+r.id+',\'month\')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">All of this driver\u2019s rides this month</button><button onclick="event.stopPropagation();_outsideRideWaive('+r.id+',\'forever\')" style="display:block;width:100%;text-align:left;padding:.45rem .6rem;background:none;border:none;border-top:1px solid #ede7ff;color:#4c1d95;font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;">This driver until I change it</button></div>'
+      +'</div>';
+  }).join('');
+  return '<div style="background:#f5f0ff;border:1.5px solid #c4b5fd;border-radius:12px;padding:1rem;">'
+    +'<div style="font-size:.74rem;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#6d28d9;margin-bottom:.3rem;">\u{1F4B8} 15% to record \u00b7 '+list.length+'</div>'
+    +'<div style="font-size:.75rem;color:var(--mid);line-height:1.45;margin-bottom:.3rem;">Outside driver \u2014 the client paid the driver, so only your 15% is left. Tap <b>Received</b> once the driver has paid you; use \u22ee to waive it.</div>'
+    +rowsH+'</div>';
+}
+// Waive the 15% on an outside-driver ride: the ride is wrapped up (marked paid to the outside driver, as in _outsideRideWrapUp) and its fee waived for that ride only.
+async function _toggleCostPlus(id){
+  var r=_rideById(id); if(!r) return;
+  var on=(r.feeMode==='costplus');
+  if(on){ delete r.feeMode; } else { r.feeMode='costplus'; delete r.feeOverride; }
+  touchRide(r, on ? 'fee back to '+clientFeePct()+'% of the fare' : 'fee set as '+clientFeePct()+'% added to the driver\u2019s cost');
+  var ok=await saveRides(); if(ok===false){ showToast('Could not save - try again'); return; }
+  showToast(on ? '\u2713 Fee is '+clientFeePct()+'% of the fare' : '\u2713 Fee is the '+clientFeePct()+'% added to the driver\u2019s cost: $'+_rideFinderFee(r).toFixed(2));
+  try{ refreshDash(); }catch(_e){}
+  try{ var _rg=getIncomeDateRange(); renderFinderFees(getMyDriverName(), _rg.start, _rg.end); }catch(_e){}
+}
+async function _outsideRideWaive(id, scope){
+  scope=scope||'ride';
+  try{
+    await _ensureFresh();
+    var r=_rideById(id); if(!r) return;
+    var owner=null; try{ owner=_rideFeeOwner(r); }catch(_e){}
+    var me=(typeof getMyDriverName==='function')?getMyDriverName():'';
+    if(owner && me!==owner && !isAdmin()){ showToast('Only '+String(owner).split(' ')[0]+' can waive this 15%'); return; }
+    var _lab={ride:'this ride only',day:'all of '+String(r.driver||'this driver').split(' ')[0]+'\u2019s rides today',week:'all of '+String(r.driver||'this driver').split(' ')[0]+'\u2019s rides this week',month:'all of '+String(r.driver||'this driver').split(' ')[0]+'\u2019s rides this month',forever:String(r.driver||'this driver').split(' ')[0]+' until you change it'}[scope]||'this ride only';
+    if(!await askConfirm('Waive the 15% for '+_lab+'? You will not collect a fee on '+(scope==='ride'?(r.client||'this ride'):'them')+'.')) return;
+    if(r.status!=='paid'){
+      r.status='paid'; r.paidAt=_syncNow(); r.paidBy=(currentUser&&currentUser.name)||''; r.payment='Paid to outside driver';
+      touchRide(r,'wrapped up - 15% waived (client paid the outside driver directly)');
+      var ok=await saveRides(); if(ok===false){ showToast('Could not save - try again'); return; }
+    }
+    if(owner && r.driver && owner!==r.driver){
+      if(scope==='ride') await waiveOneRideFee(owner, r.driver, r.id, r.client);
+      else { window._wfOwner=owner; window._wfDriver=r.driver; await applyWaiveScope(scope); }
+    }
+    else showToast('\u2713 Wrapped up - no 15% on this ride');
+    try{ if(typeof refreshDash==='function') refreshDash(); }catch(_e){}
+  }catch(e){ _swallowLog('outsideRideWaive',e); showToast('Could not waive that'); }
 }
 // A driver's unpaid rides, as a popup. Opened by tapping a driver's name in the Mark-paid driver picker
 // (markAllPastRidesPaidAdmin) - never from the dashboard itself. `list` is that driver's rides; `onAct`
@@ -33686,6 +33755,21 @@ async function persistRideFareEdit(rideId, val){
 // of the Bottom Line and dashboard afterward, so an edited fee is reflected everywhere else that
 // shows one (My Fares' own totals, the dashboard fee cards, Income's totals) without having to
 // re-open the page.
+// v1526: the owner (who is owed the 15%) or an admin can change the fee amount on one ride from where they see it (dashboard 15% card, Income settled list).
+async function editRideFeeAmount(rideId){
+  var r=_rideById(rideId); if(!r) return;
+  var owner=null; try{ owner=_rideFeeOwner(r); }catch(_e){}
+  var me=(typeof getMyDriverName==='function')?getMyDriverName():'';
+  if(!isAdmin() && owner && me!==owner){ showToast('Only '+String(owner).split(' ')[0]+' or an admin can change this fee'); return; }
+  var cur=_rideFinderFee(r);
+  var v=await askPrompt('Fee for '+(r.client||'this ride')+' (fare $'+(r.price||0)+'). '+clientFeePct()+'% of the fare is $'+(Math.round((parseFloat(r.price)||0)*clientFeeRate()*100)/100).toFixed(2)+'. If the fare is the driver\u2019s cost PLUS '+clientFeePct()+'%, your fee is $'+(Math.round(((parseFloat(r.price)||0)-(parseFloat(r.price)||0)/(1+clientFeeRate()))*100)/100).toFixed(2)+'. Type the amount you want; typing 15% of the fare goes back to standard.', cur.toFixed(2), {title:'Change the fee', type:'text', inputmode:'decimal', yes:'Save'});
+  if(v==null) return;
+  var t=parseFloat(String(v).replace(/[^0-9.]/g,''));
+  if(!isFinite(t) || t<0){ showToast('Enter a valid amount','error'); return; }
+  await persistRideFeeOverride(rideId, t.toFixed(2));
+  showToast('\u2713 Fee for '+(r.client||'that ride')+' is now $'+_rideFinderFee(r).toFixed(2));
+  try{ var _rg=getIncomeDateRange(); renderFinderFees(getMyDriverName(), _rg.start, _rg.end); }catch(_e){}
+}
 async function persistRideFeeOverride(rideId, val){
   return _persistRideEdit(rideId, function(r){
     const v=(val==null?'':String(val).trim());
@@ -36771,7 +36855,7 @@ function renderFinderFees(dName, start, end){
       const rowsG = g.items.map(e=>{
         const btn = `<button onclick="_unmarkSettledFee('one','${escAttr(e.name)}',${_feeIdArg(e.rid)})" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark unpaid</button>`;
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-top:1px solid var(--light);flex-wrap:wrap;">
-          <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} \u00b7 ${escHtml(e.method)}</div></div>${btn}</div>`;
+          <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} <button onclick="editRideFeeAmount(${_feeIdArg(e.rid)})" title="Change the fee amount" aria-label="Change the fee amount" style="padding:0 .35rem;background:none;border:1px solid var(--light);border-radius:6px;color:var(--mid);font-size:.7rem;cursor:pointer;">\u270e edit</button> \u00b7 ${escHtml(e.method)}</div></div>${btn}</div>`;
       }).join('');
       return `<details style="margin-top:.35rem;border:1px solid var(--light);border-radius:8px;padding:.3rem .55rem;"><summary style="font-size:.8rem;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;"><span>${escHtml(g.name)} <span style="font-weight:500;color:var(--mid);">\u2014 paid you $${tot.toFixed(2)} (${g.items.length} ride${g.items.length===1?'':'s'})</span></span><button onclick="event.preventDefault();event.stopPropagation();_unmarkSettledFee('all','${escAttr(g.name)}')" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark all unpaid</button></summary>${rowsG}</details>`;
     }).join('');
