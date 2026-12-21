@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191537">
+<meta name="version" content="202608191538">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -1045,7 +1045,7 @@ button.cancel-red:active{background:#b91c1c!important;border-color:#b91c1c!impor
         <button id="cautious-list-btn" class="tb-btn" onclick="toggleCautiousList()">⚠️ Cautious List</button>
         <button onclick="openAddClientModal()" class="tb-btn tb-btn-primary">+ Add Client</button>
         <span class="mtip-btn-wrap-inline"><button onclick="document.getElementById('client-csv-input').click()" class="tb-btn">⬆ Import CSV</button><span class="mtip-dot mtip-dot-badge" id="mtd-cl-import" onclick="toggleMtip('cl-import')" title="What&#8217;s this?">i</span></span><div class="mtip-pop" id="mtp-cl-import">Any column order works &mdash; it sorts names, phones, emails, and addresses into the right fields automatically.</div>
-        <button onclick="removeSavedTerminalAddresses()" class="tb-btn" title="Remove the International terminal street if it was saved as a client's address">&#x1F9F9; Terminal addresses</button><span class="mtip-btn-wrap-inline"><button onclick="repairImportedClients()" class="tb-btn" title="Fix imported contacts (misfiled phone/email/address) and strip leftover ride labels from client names">&#x1F527; Clean up</button><span class="mtip-dot mtip-dot-badge" id="mtd-cl-cleanup" onclick="toggleMtip('cl-cleanup')" title="What&#8217;s this?">i</span></span><div class="mtip-pop" id="mtp-cl-cleanup">Fixes misfiled contact info, strips leftover ride labels (like &ldquo;2XL &hellip; 1 of 2&rdquo;) from names, and merges duplicates.</div>
+        <span class="mtip-btn-wrap-inline"><button onclick="repairImportedClients()" class="tb-btn" title="Fix imported contacts (misfiled phone/email/address) and strip leftover ride labels from client names">&#x1F527; Clean up</button><span class="mtip-dot mtip-dot-badge" id="mtd-cl-cleanup" onclick="toggleMtip('cl-cleanup')" title="What&#8217;s this?">i</span></span><div class="mtip-pop" id="mtp-cl-cleanup">Fixes misfiled contact info, strips leftover ride labels (like &ldquo;2XL &hellip; 1 of 2&rdquo;) from names, and merges duplicates.</div>
         <button onclick="openRequestClientModal()" id="request-client-btn" class="tb-btn" title="Ask another driver to release a client to you">&#129309; Request a client</button>
         <button onclick="shareMyBookingLink()" id="share-booking-link-btn" class="tb-btn" title="Send your booking link to a client">&#128279; Share booking link</button>
         <button onclick="_showBookingRequestsModal()" id="booking-requests-btn" class="tb-btn" title="Review what clients have submitted through your booking link">&#128203; Booking requests</button>
@@ -39175,29 +39175,6 @@ function _askCleanupNames(changes){
     };
   });
 }
-// v1537: one-time tidy for the International terminal's street (2600 Maynard H Jackson Jr Blvd) that used to be offered and saved as a client's address.
-// Removes only those saved entries (never a home address), keeps a default on the clients that had one, writes one client at a time.
-function _isTerminalSavedAddr(a){ return /maynard\s+h\.?\s+jackson|international\s+terminal/i.test(String(a||'')); }
-async function removeSavedTerminalAddresses(){
-  if(!isAdmin()){ showToast('Admins only','error'); return; }
-  var hits=[], keys=Object.keys(clientAddressOverrides||{});
-  keys.forEach(function(k){
-    var v=clientAddressOverrides[k]; if(!Array.isArray(v)) return;
-    var bad=v.filter(function(a){ return a && _isTerminalSavedAddr(a.address); });
-    if(bad.length) hits.push({key:k, n:bad.length});
-  });
-  if(!hits.length){ showToast('No saved terminal addresses found'); return; }
-  var total=hits.reduce(function(t,h){ return t+h.n; },0);
-  if(!await askConfirm('Remove '+total+' saved International terminal address'+(total===1?'':'es')+' from '+hits.length+' client'+(hits.length===1?'':'s')+'?\n\nOnly the terminal street is removed. Home and other addresses stay.', {yes:'Remove', no:'Cancel', danger:true})) return;
-  for(var i=0;i<hits.length;i++){
-    var k=hits[i].key, list=clientAddressOverrides[k].filter(function(a){ return !(a && _isTerminalSavedAddr(a.address)); });
-    if(list.length && !list.some(function(a){ return a.isDefault; })) list[0].isDefault=true;
-    if(list.length) clientAddressOverrides[k]=list; else delete clientAddressOverrides[k];
-    try{ await storageSetOne('kat:clientAddresses', k, list.length?list:null, clientAddressOverrides); }catch(e){ _swallowLog('removeTerminalAddr',e); }
-  }
-  try{ _logCrash('data-cleanup','removed '+total+' saved terminal address(es) from '+hits.length+' client(s)'); }catch(e){}
-  showToast('Removed '+total+' saved terminal address'+(total===1?'':'es')+' \u2713');
-}
 async function repairImportedClients(){
   var driver=clientStoreDriver();
   if(!driver){ showToast('Please sign in first','error'); return; }
@@ -40066,7 +40043,7 @@ function renderClients(){
       +'<div style="width:36px;height:36px;border-radius:50%;background:'+bg+';display:flex;align-items:center;justify-content:center;color:#fff;font-weight:600;font-size:.82rem;flex-shrink:0;">'+ini+'</div>'
       +'<div style="flex:1;min-width:0;">'
       +'<div style="font-weight:600;font-size:.92rem;color:var(--black);">'+escHtml(c.name)+(_deceased?' <span style="font-size:.66rem;color:#6d28d9;font-weight:700;background:#f3eeff;border:1px solid #c4b5fd;border-radius:6px;padding:1px 6px;">DECEASED</span>':'')+(multi?' <span style="font-size:.68rem;color:#dc2626;font-weight:700;">⚠️ MULTIPLE DRIVERS</span>':'')+' '+imp+'</div>'
-      +'<div style="font-size:.78rem;color:var(--mid);display:flex;flex-wrap:wrap;gap:0 .3rem;">'+'<span style="white-space:nowrap;">'+(c.phone||'No phone')+'</span>'+'<span style="white-space:nowrap;" title="Rides this calendar year. Lifetime total: open the ... menu">· '+_ys.n+' ride'+(_ys.n!==1?'s':'')+' in '+_clientYear+'</span>'+'</div>'+(viewAs?('<div onclick="event.stopPropagation()" style="margin-top:5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><span style="font-size:.7rem;color:var(--mid);white-space:nowrap;">Requested driver:</span><select data-cn="'+safeName+'" onchange="setClientReqDriver(this.dataset.cn,this.value)" style="font-size:.72rem;padding:1px 5px;max-width:100%;min-width:0;flex:1 1 auto;border:1px solid '+(reqD?'var(--gold)':'var(--light)')+';border-radius:5px;font-family:inherit;color:'+(reqD?'var(--gold)':'var(--mid)')+';font-weight:'+(reqD?'600':'400')+';background:#fff;cursor:pointer;"><option value="">— none —</option>'+DRIVERS.map(function(d){return '<option value="'+escAttr(d)+'"'+(reqD===d?' selected':'')+'>'+escHtml(d)+'</option>';}).join('')+'</select></div>'):'')
+      +'<div style="font-size:.78rem;color:var(--mid);display:flex;flex-wrap:wrap;gap:0 .3rem;">'+'<span style="white-space:nowrap;">'+(c.phone||'No phone')+'</span>'+'<span style="white-space:nowrap;" title="Rides this calendar year. Lifetime total: open the ... menu">· '+_ys.n+' ride'+(_ys.n!==1?'s':'')+' in '+_clientYear+'</span>'+'</div>'+(viewAs?('<div onclick="event.stopPropagation()" style="margin-top:5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><span style="font-size:.7rem;color:var(--mid);white-space:nowrap;">Requested driver:</span><select data-cn="'+safeName+'" onchange="setClientReqDriver(this.dataset.cn,this.value)" style="font-size:.82rem;padding:6px 8px;max-width:100%;min-width:0;width:100%;flex:1 1 100%;box-sizing:border-box;min-height:34px;border:1px solid '+(reqD?'var(--gold)':'var(--light)')+';border-radius:5px;font-family:inherit;color:'+(reqD?'var(--gold)':'var(--mid)')+';font-weight:'+(reqD?'600':'400')+';background:#fff;cursor:pointer;"><option value="">— none —</option>'+DRIVERS.map(function(d){return '<option value="'+escAttr(d)+'"'+(reqD===d?' selected':'')+'>'+escHtml(d)+'</option>';}).join('')+'</select></div>'):'')
       +(viewAs==='Kathleen Herringdine'?(function(){
           var _yu=(c._arch&&c._arch.yu&&c._arch.yu[_clientYear])||{};
           var mCnt=_ys.rides.filter(function(r){return r.createdBy==='Morgan';}).length+(_yu['Morgan']||0);
