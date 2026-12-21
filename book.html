@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="book-version" content="v1507">
+<meta name="book-version" content="v1508">
 <meta http-equiv="Cache-Control" content="no-cache, must-revalidate">
 <title>Book a Ride</title>
 <!-- Home-screen install support (v839). Deliberately NOT a static manifest.json file: a
@@ -225,6 +225,36 @@ html.tp-fine input[type="time"],html.tp-touch input[type="time"]{padding-right:2
         <strong>Staying at a hotel AT the airport?</strong> Choose <strong>Airport</strong>. A hotel anywhere else — a wedding, a reception, a conference downtown — choose <strong>Local or other</strong>. Those are priced differently.
       </div>
       <button class="btn-ghost" onclick="goScreen('s-action')" style="margin-top:1rem;">&#8592; Back</button>
+    </div>
+  </div>
+
+  <div class="screen" id="s-aptype">
+    <div class="topbar">
+      <div class="topbar-logo" id="ap-form-logo"></div>
+      <div class="topbar-text">
+        <div class="brand" id="ap-form-brandname">Northwest Drivers Association</div>
+        <div class="sub" id="ap-form-sub-line"></div>
+      </div>
+    </div>
+    <div class="body">
+      <div class="h1">Which airport trip?</div>
+      <div class="h1-sub">Pick one \u2014 a one-way trip only asks about that one flight.</div>
+      <!-- v1508: no preselected choice. The old in-form toggle started on "Both", so one-way bookers who missed it were stopped at "enter your return flight number". -->
+      <div class="action-grid">
+        <div class="action-card" onclick="pickApType('AP RUN')">
+          <div class="action-icon">&#128663;</div>
+          <div><div class="action-title">To the airport</div><div class="action-desc">One way \u2014 I need a ride to the airport</div></div>
+        </div>
+        <div class="action-card" onclick="pickApType('AP PICK UP')">
+          <div class="action-icon">&#9992;&#65039;</div>
+          <div><div class="action-title">From the airport</div><div class="action-desc">One way \u2014 I\u2019m landing and need a pickup</div></div>
+        </div>
+        <div class="action-card" onclick="pickApType('AP ROUND TRIP')">
+          <div class="action-icon">&#128260;</div>
+          <div><div class="action-title">Round trip</div><div class="action-desc">Both \u2014 to the airport and back home</div></div>
+        </div>
+      </div>
+      <button class="btn-ghost" onclick="goScreen('s-triptype')" style="margin-top:1rem;">&#8592; Back</button>
     </div>
   </div>
 
@@ -462,7 +492,7 @@ html.tp-fine input[type="time"],html.tp-touch input[type="time"]{padding-right:2
       <div class="field"><label>Anything else? (optional)</label><textarea id="f-notes" rows="2" placeholder="Extra stops, car seats, wheelchair access, anything your driver should know…"></textarea></div>
       <div id="form-error" class="field-error-msg" style="display:none;margin-bottom:.8rem;"></div>
       <button class="btn-primary" onclick="submitRequest()" id="submit-btn">Send Request</button>
-      <button class="btn-ghost" onclick="goScreen('s-triptype')">← Back</button>
+      <button class="btn-ghost" onclick="backFromForm()">← Back</button>
     </div>
   </div>
 
@@ -496,7 +526,7 @@ const firebaseConfig = {
   appId: "1:585911670194:web:746a9fa4d97a9171cc40ab"
 };
 
-const BOOK_PAGE_VERSION = 'v1507';
+const BOOK_PAGE_VERSION = 'v1508';
 let fbDB = null;
 let driverLogin = '';
 let driverInfo = null;
@@ -1034,6 +1064,12 @@ function renderBranding(){
   // Same branding, same pattern, for the trip-type screen's own topbar in between s-action
   // and s-form — it needed its own topbar since it's a genuinely separate screen now, not a
   // section within the form, and topbar-logo ids must be unique per element on the page.
+  const apFormLogo = document.getElementById('ap-form-logo');
+  if(apFormLogo){
+    apFormLogo.innerHTML = driverInfo.logo
+      ? '<img src="'+esc(driverInfo.logo)+'" alt="'+esc(primary)+' logo">'
+      : '<span class="ini">'+esc(initials||'?')+'</span>';
+  }
   const ttFormLogo = document.getElementById('tt-form-logo');
   if(ttFormLogo){
     ttFormLogo.innerHTML = driverInfo.logo
@@ -1045,6 +1081,8 @@ function renderBranding(){
   document.getElementById('form-sub-line').textContent = providedBy;
   document.getElementById('tt-form-brandname').textContent = primary;
   document.getElementById('tt-form-sub-line').textContent = providedBy;
+  document.getElementById('ap-form-brandname').textContent = primary;
+  document.getElementById('ap-form-sub-line').textContent = providedBy;
 
   // Upgrade the header to a two-tone theme pulled straight from the logo, once it's actually
   // decoded (async - canvas pixel reads can't be synchronous). Runs AFTER everything above, so
@@ -1123,8 +1161,12 @@ function pickCategory(cat){
   // "Both" - which saves most clients a tap - while local starts on "One way".
   var DEFAULT_SUBTYPE = { airport:'AP ROUND TRIP', local:'ONE WAY' };
   if(changed || valid.indexOf(tripType) < 0) tripType = DEFAULT_SUBTYPE[cat] || valid[0];
+  // v1508: airport gets its own page so the client must choose To / From / Round trip (no preselected "Both").
+  if(cat==='airport'){ goScreen('s-aptype'); return; }
   goForm(requestType);
 }
+function pickApType(type){ tripCategory='airport'; tripType=type; goForm(requestType); }
+function backFromForm(){ goScreen(tripCategory==='airport' ? 's-aptype' : 's-triptype'); }
 // Kept so any older link or saved flow that still calls it keeps working.
 function pickTripType(type){
   tripCategory = (['AP RUN','AP PICK UP','AP ROUND TRIP'].indexOf(type) >= 0) ? 'airport' : 'local';

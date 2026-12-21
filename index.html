@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191528">
+<meta name="version" content="202608191533">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -3289,7 +3289,7 @@ async function storageGet(key) {
   // apart from "someone else added this" (v873). Done here rather than at each call site
   // because there are dozens of loads and one missed seeding would silently turn the merge
   // guard into a resurrect-deleted-items bug - worse than not having it.
-  var _seed = function(v){ try{ if(Array.isArray(v)) _seedArrayBaseline(key, v); }catch(e){ _swallowLog("_seedArrayBaseline",e); } return v; };
+  var _seed = function(v){ try{ if(Array.isArray(v)) _seedArrayBaseline(key, v); else _seedObjBaseline(key, v); }catch(e){ _swallowLog("_seedArrayBaseline",e); } return v; };
   // v1466: rarely-changing shared records come from the phone copy when the change marker still matches (see _slowGet)
   var _slowCtx = null;
   if(fbDB && _isSlowColl(key)){
@@ -3567,6 +3567,40 @@ function _refuseUnsafeWrite(coll){
   try{ var _gn=Date.now(); if(!window._guardToastAt || _gn-window._guardToastAt>15000){ window._guardToastAt=_gn; showToast('Could not reach the saved data - change not saved. Reopen the app and try again.','error'); } }catch(e){}
   return false;
 }
+// v1532: SHARED KEYED RECORDS WRITTEN BY ANY DRIVER (ride comments, fee-waive / cautious-client / gate-code requests, terminal prefs).
+// They used to be uploaded WHOLE, so two drivers saving within moments of each other (certain to happen with 18 drivers, rare with 3) meant
+// the second upload erased the first driver's entry. Now only the entries THIS phone changed since it last read/saved the record are sent
+// (one child write each, null for a removal); everything else on the server is left exactly as it is.
+var _OBJ_MERGE_COLLS = ['kat:comments','kat:feeWaiveRequests','kat:cautiousFlagRequests','kat:clientUnlockRequests','kat:clientUnlockGrants','kat:clientTerminalPrefs'];
+var _objBaseline = {};   // coll -> { key: JSON of that entry as last read or written by this phone }
+function _seedObjBaseline(key, v){
+  if(_OBJ_MERGE_COLLS.indexOf(key)<0) return;
+  if(v && typeof v==='object' && !Array.isArray(v)){
+    var m={}; Object.keys(v).forEach(function(k){ var j=JSON.stringify(v[k]); if(j!==undefined) m[k]=j; });
+    _objBaseline[key]=m;
+  } else { delete _objBaseline[key]; }
+}
+// Returns a promise when this write was sent entry-by-entry, or null when the whole record should be written the old way.
+function _objDiffWrite(key, val){
+  try{
+    if(_OBJ_MERGE_COLLS.indexOf(key)<0 || !_objBaseline[key]) return null;
+    if(!val || typeof val!=='object' || Array.isArray(val)) return null;
+    var base=_objBaseline[key], upd={}, n=0, bad=false;
+    Object.keys(val).forEach(function(k){
+      if(_FB_FORBIDDEN_KEY.test(k)){ bad=true; return; }
+      var j=JSON.stringify(val[k]); if(j===undefined) return;
+      if(base[k]!==j){ upd[k]=JSON.parse(j); n++; }
+    });
+    Object.keys(base).forEach(function(k){
+      if(_FB_FORBIDDEN_KEY.test(k)){ bad=true; return; }
+      if(!(k in val) || JSON.stringify(val[k])===undefined){ upd[k]=null; n++; }
+    });
+    if(bad) return null;
+    var done=function(){ _seedObjBaseline(key, val); };
+    if(!n){ done(); return Promise.resolve(); }
+    return fbRef('nda/'+key.replace(/:/g,'/')).update(upd).then(done);
+  }catch(e){ _swallowLog('objDiffWrite',e); return null; }
+}
 async function storageSet(key, val) {
   if(_unsafeToOverwrite(key)) return _refuseUnsafeWrite(key);
   if(fbDB && _isOwnOnly(key)){ try{ var _pn=Date.now(); if(!window._partialToastAt || _pn-window._partialToastAt>15000){ window._partialToastAt=_pn; showToast('Could not save - that information is only partly loaded on this phone. Reopen the app and try again.','error'); } }catch(_e){} try{ console.warn('Refused whole-record write of '+key+': only this driver\'s entry is loaded.'); if(typeof _logCrash==='function') _logCrash('partial-write-refused', key+' whole write blocked - only own entry loaded'); }catch(e){} return false; }
@@ -3580,7 +3614,8 @@ async function storageSet(key, val) {
   if(fbDB && !_heldOffline){
     await ensureFbAuth();
     try {
-      await fbRef('nda/'+key.replace(/:/g,'/')).set(val);
+      var _dw=_objDiffWrite(key,val);
+      if(_dw) await _dw; else { await fbRef('nda/'+key.replace(/:/g,'/')).set(val); _seedObjBaseline(key,val); }
     } catch(e){ console.warn('Firebase write failed:', e); _ok = false; }
   }
   if(_gq && _ok && !_heldOffline) _gobClear([_gp]);
@@ -3614,7 +3649,7 @@ const _FB_FORBIDDEN_KEY = /[.$#\[\]\/]/;
 // the app, so a phone now downloads only ITS OWN entry at startup instead of every driver's (a record that grows with each
 // driver added). The copy on the phone is the existing saved snapshot, which now holds just that driver's entry.
 // Admin screens that really do cover every driver (the receipts page, a removed driver's documentation) load the rest on demand.
-var _OWN_ONLY_COLLS = ['kat:driverExpenses','kat:outsideRides','kat:receipts'];
+var _OWN_ONLY_COLLS = ['kat:driverExpenses','kat:outsideRides','kat:receipts','kat:notifications'];   // v1533: notifications too (a driver's phone loads and listens to only its own list)
 var _fullLoaded = {};   // coll -> true once the WHOLE record was read live this session (only then may it be written whole)
 function _isOwnOnly(coll){ return _OWN_ONLY_COLLS.indexOf(coll)>=0 && !_fullLoaded[coll]; }
 function _ownEntryName(){ try{ return (typeof getMyDriverName==='function' && getMyDriverName()) || (currentUser && currentUser.name) || null; }catch(e){ return null; } }
@@ -3981,8 +4016,11 @@ function setupRealtimeListeners(){
   });
   });   // v1468: marker listener, full listener only if there is no marker
   // Listen for notification changes
-  fbRef('nda/kat/notifications').on('value', snap=>{
-    const data = snap.exists() ? (snap.val()||{}) : {};
+  var _nn = (_isOwnOnly('kat:notifications') && _ownEntryName() && !_FB_FORBIDDEN_KEY.test(String(_ownEntryName()))) ? _ownEntryName() : null;   // v1533: own list only
+  fbRef('nda/kat/notifications'+(_nn?'/'+_nn:'')).on('value', snap=>{
+    var data;
+    if(_nn){ data = Object.assign({}, notifications); data[_nn] = snap.exists() ? _notifListOf(snap.val()) : []; }   // other drivers' entries (a pending hand-off) are left as they are
+    else data = snap.exists() ? (snap.val()||{}) : {};
     // Preserve locally-set read states so the bell stays cleared
     // even if this fires before our saveNotifs() round-trips.
     try{
@@ -4032,15 +4070,12 @@ function setupRealtimeListeners(){
   // v1468: the documents listener is attached at the end of the background load (_attachDocsWatch): it only downloads when the record changed.
   // Live SOS — alert every open device the instant an SOS is raised (no 90s wait)
   fbRef('nda/kat/sos').on('value', snap=>{
-    const _v = snap.exists() ? snap.val() : null;
-    const _was = activeSOS && activeSOS.active;
-    activeSOS = _v || null;
-    if(activeSOS && activeSOS.active && !_was && currentUser){
-      const _isSender = (getMyDriverName()===activeSOS.senderDriver) || (currentUser?.name===activeSOS.sender);
-      if(!_isSender){ try{ playSOSAlertSound(); }catch(e){} try{ showSOSActivePopup(); }catch(e){} }
-    } else if((!activeSOS || !activeSOS.active) && _was){
-      const _ov=document.getElementById('sos-active-overlay'); if(_ov) _ov.remove();
-    }
+    _sosLegacy = snap.exists() ? (snap.val()||null) : null;
+    _sosChanged();
+  });
+  fbRef('nda/kat/sosSlots').on('value', snap=>{       // v1533: one slot per driver
+    _sosSlots = snap.exists() ? (snap.val()||{}) : {};
+    _sosChanged();
   });
 }
 
@@ -4458,13 +4493,30 @@ async function _ensureFresh(){
   }catch(e){}
 }
 
+// v1533: a driver's phone reads only ITS OWN notification list (it used to download and compare every driver's list, on every change by anyone).
+// Admins, and phones that do not know the driver's name yet, still load the whole record. Which of the two happened is remembered in _fullLoaded.
+async function _loadNotifsStart(){
+  var me=_ownEntryName(), admin=false;
+  try{ admin=isAdmin(); }catch(e){}
+  if(admin || !fbDB || !me || _FB_FORBIDDEN_KEY.test(String(me))){
+    var d=await storageGet('kat:notifications');
+    if(fbDB && window._fbReadOk && window._fbReadOk['kat:notifications']) _fullLoaded['kat:notifications']=true;
+    return d;
+  }
+  var r=await _liveRead('kat:notifications', me), o={};
+  if(r.ok){ o[me]=_notifListOf(r.val); return o; }
+  var c=await storageGet('kat:notifications');       // not live: keep only this driver's list from the saved copy
+  if(c && c[me]) o[me]=c[me];
+  return o;
+}
+function _notifListOf(v){ return Array.isArray(v) ? v : ((v && typeof v==='object') ? Object.keys(v).map(function(k){ return v[k]; }) : []); }
 async function _loadAppData() {
   try {
     window._loadStep = 'loading rides'; window._storageTimeouts = [];
     const [storedRides, storedComments, storedNotifs, storedColors] = await Promise.all([
       storageGet('kat:rides'),
       storageGet('kat:comments'),
-      storageGet('kat:notifications'),
+      _loadNotifsStart(),
       storageGet('kat:driverColors'),
     ]);
     // BUG FIX, reported directly with a screenshot: a real account's dashboard showed $0.00 and
@@ -4931,18 +4983,62 @@ function playSOSAlertSound(){
 }
 let activeSOS = null; // {id, sender, senderDriver, message, time, active}
 
-async function loadSOS(){
-  try{ const d=await storageGet('kat:sos'); activeSOS=d||null; } catch(e){ activeSOS=null; }
+// v1533: every driver's SOS has its own slot (nda/kat/sosSlots/<driver>), so two alerts at the same moment no longer replace each other.
+// The old single record (nda/kat/sos) is still written when an alert is sent (and cleared only if it holds THAT alert), and still read, so phones
+// on an older build keep seeing alerts and their own alerts still reach this build.
+var _sosSlots = {};          // slot key -> record
+var _sosLegacy = null;       // the old single record
+var _sosSeen = {};           // alert id -> true once this phone has raised its popup
+function _sosSlotKey(name){ return String(name||'unknown').replace(/[.$#\[\]\/]/g,'_'); }
+function _sosAll(){
+  var out=[], ids={};
+  Object.keys(_sosSlots).forEach(function(k){ var r=_sosSlots[k]; if(r && r.id){ out.push(r); ids[r.id]=true; } });
+  if(_sosLegacy && _sosLegacy.id && !ids[_sosLegacy.id]) out.push(_sosLegacy);
+  return out;
 }
-async function saveSOS(){
-  await storageSet('kat:sos', activeSOS);
+function _sosFind(id){ var a=_sosAll(); for(var i=0;i<a.length;i++){ if(a[i].id===id) return a[i]; } return null; }
+function _sosIsMine(r){ return !!r && ((getMyDriverName()===r.senderDriver) || (currentUser && currentUser.name===r.sender)); }
+function _sosRecompute(){
+  var act=_sosAll().filter(function(r){ return r.active; });
+  act.sort(function(a,b){ return String(b.time||'').localeCompare(String(a.time||'')); });
+  var mine=act.filter(_sosIsMine)[0];
+  activeSOS = act.length ? (act.filter(function(r){ return !_sosIsMine(r); })[0] || mine) : null;
+  return act;
+}
+// Called whenever either source changes: pops up each alert from someone else once, and closes the popup when nothing is active.
+function _sosChanged(){
+  var act=_sosRecompute();
+  if(!currentUser) return;
+  var fresh=act.filter(function(r){ return !_sosSeen[r.id] && !_sosIsMine(r); });
+  act.forEach(function(r){ _sosSeen[r.id]=true; });
+  if(fresh.length){ activeSOS=fresh[0]; try{ playSOSAlertSound(); }catch(e){} try{ showSOSActivePopup(); }catch(e){} }
+  else {
+    var _ov=document.getElementById('sos-active-overlay');
+    if(_ov && !act.some(function(r){ return r.id===_ov.getAttribute('data-sid'); })){       // the alert on screen was cleared
+      _ov.remove();
+      var _next=act.filter(function(r){ return !_sosIsMine(r); })[0];
+      if(_next){ activeSOS=_next; try{ showSOSActivePopup(); }catch(e){} }
+    }
+  }
+}
+async function loadSOS(){
+  try{ const d=await storageGet('kat:sos'); _sosLegacy=d||null; } catch(e){ _sosLegacy=null; }
+  try{ if(fbDB){ var sn=await fbRef('nda/kat/sosSlots').once('value'); _sosSlots=sn.exists()?(sn.val()||{}):{}; } }catch(e){ _swallowLog('loadSOSSlots',e); }
+  _sosRecompute();
+}
+async function saveSOS(rec){
+  rec = rec || activeSOS; if(!rec) return;
+  var legacyMine = !!(_sosLegacy && _sosLegacy.id===rec.id);
+  if(rec.active || legacyMine || !_sosLegacy || !_sosLegacy.active){ _sosLegacy = rec; await storageSet('kat:sos', rec); }   // the old record: an alert being sent takes it; a clear only touches it if it holds this alert
+  try{ if(fbDB){ var k=_sosSlotKey(rec.senderDriver); _sosSlots[k]=rec; await fbRef('nda/kat/sosSlots/'+k).set(rec); } }catch(e){ _swallowLog('saveSOSSlot',e); }
 }
 
 async function triggerSOS(){
   const myDriver=getMyDriverName()||currentUser?.name;
   if(!myDriver){ showToast('Log in first','error'); return; }
-  if(activeSOS&&activeSOS.active&&activeSOS.senderDriver===myDriver){
-    if(await askConfirm('Your SOS alert is already active. Clear it?', {yes:'Clear alert',no:'Keep it on',danger:false})){ clearSOS(activeSOS.id); } return;
+  var _mineSos=_sosAll().filter(function(r){ return r.active && r.senderDriver===myDriver; })[0];
+  if(_mineSos){
+    if(await askConfirm('Your SOS alert is already active. Clear it?', {yes:'Clear alert',no:'Keep it on',danger:false})){ clearSOS(_mineSos.id); } return;
   }
   const back=document.createElement('div');
   back.id='sos-modal-back';
@@ -4990,7 +5086,8 @@ async function confirmSOS(message){
   const myDriver=getMyDriverName()||currentUser?.name||'Unknown';
   const sosId='sos_'+Date.now();
   activeSOS={id:sosId, sender:currentUser?.name||myDriver, senderDriver:myDriver, message:message||'', time:nowET().toISOString(), active:true, seenBy:[], respondedBy:[]};
-  await saveSOS();
+  _sosSeen[sosId]=true;
+  await saveSOS(activeSOS);
   // Notify ALL drivers in the group
   const allRecips=[...new Set([...DRIVERS,...Object.keys(USER_DRIVER_MAP).map(k=>USER_DRIVER_MAP[k])])].filter(Boolean);
   const senderFirst=myDriver.split(' ')[0];
@@ -5009,7 +5106,7 @@ function showSOSActivePopup(){
   const isSender=(getMyDriverName()===activeSOS.senderDriver)||(currentUser?.name===activeSOS.sender);
   const timeStr=new Date(activeSOS.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
   const ov=document.createElement('div');
-  ov.id='sos-active-overlay'; ov.className='sos-overlay';
+  ov.id='sos-active-overlay'; ov.className='sos-overlay'; ov.setAttribute('data-sid', activeSOS.id);
   ov.innerHTML='<div class="sos-box">'
     +'<div style="font-size:3rem;text-align:center;" class="sos-pulse">🆘</div>'
     +'<div style="font-size:1.25rem;font-weight:800;color:#ff4444;text-align:center;margin:.5rem 0;">SOS ALERT</div>'
@@ -5027,24 +5124,25 @@ function showSOSActivePopup(){
 
 async function respondSOSHelp(sosId){
   const myDriver=getMyDriverName()||currentUser?.name||'Someone';
-  if(!activeSOS||activeSOS.id!==sosId) return;
-  if(!activeSOS.respondedBy) activeSOS.respondedBy=[];
-  if(!activeSOS.respondedBy.includes(myDriver)) activeSOS.respondedBy.push(myDriver);
-  await saveSOS();
+  var _s=_sosFind(sosId); if(!_s) return;
+  if(!_s.respondedBy) _s.respondedBy=[];
+  if(!_s.respondedBy.includes(myDriver)) _s.respondedBy.push(myDriver);
+  await saveSOS(_s);
   // Notify the SOS sender
-  addNotification(activeSOS.senderDriver,{sosId:sosId},'sos_response','\u2705 '+myDriver.split(' ')[0]+' is on the way to help you!');
+  addNotification(_s.senderDriver,{sosId:sosId},'sos_response','\u2705 '+myDriver.split(' ')[0]+' is on the way to help you!');
   await saveNotifs(); updateNotifBadge();
   document.getElementById('sos-active-overlay')?.remove();
-  showToast('\u2705 '+activeSOS.senderDriver.split(' ')[0]+' has been notified you\'re on the way!');
+  showToast('\u2705 '+_s.senderDriver.split(' ')[0]+' has been notified you\'re on the way!');
 }
 
 async function clearSOS(sosId){
-  if(!activeSOS||activeSOS.id!==sosId) return;
-  activeSOS.active=false;
-  await saveSOS();
+  var _s=_sosFind(sosId); if(!_s) return;
+  _s.active=false;
+  await saveSOS(_s);
+  _sosRecompute();
   // Notify everyone it's resolved
   const allRecips=[...new Set([...DRIVERS,...Object.keys(USER_DRIVER_MAP).map(k=>USER_DRIVER_MAP[k])])].filter(Boolean);
-  allRecips.forEach(function(d){ addNotification(d,{sosId:sosId},'sos_clear','\u2705 SOS cleared \u2014 '+activeSOS.senderDriver.split(' ')[0]+' is OK.'); });
+  allRecips.forEach(function(d){ addNotification(d,{sosId:sosId},'sos_clear','\u2705 SOS cleared \u2014 '+_s.senderDriver.split(' ')[0]+' is OK.'); });
   await saveNotifs(); updateNotifBadge();
   document.getElementById('sos-active-overlay')?.remove();
   showToast('SOS cleared \u2014 team notified.');
@@ -5052,7 +5150,10 @@ async function clearSOS(sosId){
 
 async function checkForActiveSOSOnLogin(){
   await loadSOS();
-  if(!activeSOS||!activeSOS.active) return;
+  var _act=_sosAll().filter(function(r){ return r.active; });
+  if(!_act.length) return;
+  _act.forEach(function(r){ _sosSeen[r.id]=true; });
+  activeSOS=_act.filter(function(r){ return !_sosIsMine(r); })[0]||_act[0];
   // Show after a short delay to let the app render
   setTimeout(function(){ showSOSActivePopup(); }, 1800);
 }
@@ -5492,13 +5593,7 @@ async function processClientRequests(){
 function startSOSPolling(){
   setInterval(async function(){
     if(!currentUser) return;
-    const prev=activeSOS?activeSOS.active:false;
-    if(!window._rtListenersAttached) await loadSOS();      // v1469: the live SOS listener keeps activeSOS current; only read the network without it
-    // If SOS just became active and it's not from the current user, show popup
-    if(activeSOS&&activeSOS.active&&!prev){
-      const isSender=(getMyDriverName()===activeSOS.senderDriver)||(currentUser?.name===activeSOS.sender);
-      if(!isSender) showSOSActivePopup();
-    }
+    if(!window._rtListenersAttached){ await loadSOS(); _sosChanged(); }      // v1469: the live SOS listeners keep the alerts current; only read the network without them
     // Update SOS button visibility
     const sosBtn=document.getElementById('sos-btn');
     if(sosBtn&&currentUser) sosBtn.style.display='flex';
@@ -7012,15 +7107,54 @@ async function loadRideHistory(){
 let _notifDirty = new Set();
 function _markNotifDirty(driverName){ try{ if(driverName) _notifDirty.add(driverName); }catch(e){} }
 async function saveComments(){ await storageSet('kat:comments', comments); }
+// v1533: on a driver's phone only the driver's OWN list is loaded. A notice for ANOTHER driver is added to that driver's list on the server in one
+// step (read, add, write) instead of uploading a list the phone never had, so nothing the other driver already holds can be erased.
+async function _notifAppendRemote(name, stub){
+  if(!name || _FB_FORBIDDEN_KEY.test(String(name))) return false;
+  var p = fbRef('nda/kat/notifications/'+name).transaction(function(cur){
+    var list = _notifListOf(cur), fresh = [];
+    stub.forEach(function(n){
+      if(!n) return;
+      var dupe = list.some(function(x){ return x && ((x.ts===n.ts && x.msg===n.msg) || (n.rideId!=null && n.type!=='chat' && !x.read && x.type===n.type && x.rideId===n.rideId)); });
+      if(!dupe) fresh.push(n);
+    });
+    if(!fresh.length) return;                        // nothing to add: no write
+    return fresh.concat(list).slice(0,200);
+  });
+  await Promise.race([p, new Promise(function(res){ setTimeout(res, 10000); })]);   // offline: the change stays queued and is sent on reconnect
+  return true;
+}
+function _notifRemoveRemote(name, test){
+  if(!name || _FB_FORBIDDEN_KEY.test(String(name))) return;
+  try{
+    fbRef('nda/kat/notifications/'+name).transaction(function(cur){
+      if(!Array.isArray(cur)) return;
+      var kept = cur.filter(function(n){ return !test(n); });
+      if(kept.length===cur.length) return;
+      return kept;
+    });
+  }catch(e){ _swallowLog('notifRemoveRemote',e); }
+}
 async function saveNotifs()  {
   var keys = Array.from(_notifDirty);
   _notifDirty.clear();
-  if(!keys.length) return await storageSet('kat:notifications', notifications);
+  var narrow = !!fbDB && _isOwnOnly('kat:notifications'), me = narrow ? _ownEntryName() : null;
+  if(!keys.length){
+    if(!narrow) return await storageSet('kat:notifications', notifications);
+    if(!me || !Array.isArray(notifications[me])) return true;
+    keys = [me];
+  }
   var ok = true;
   for(var i=0;i<keys.length;i++){
+    if(narrow && keys[i]!==me){
+      var stub = notifications[keys[i]]; delete notifications[keys[i]];
+      if(Array.isArray(stub) && stub.length){ try{ await _notifAppendRemote(keys[i], stub); }catch(e){ ok=false; _swallowLog('notifAppendRemote',e); } }
+      continue;
+    }
     var r = await storageSetOne('kat:notifications', keys[i], notifications[keys[i]], notifications);
     if(!r) ok = false;
   }
+  if(narrow && me && Array.isArray(notifications[me])){ try{ var _mo={}; _mo[me]=notifications[me]; _lsMirror('kat:notifications', JSON.stringify(_mo), ok); }catch(e){} }   // the saved copy holds just this driver's list
   return ok;
 }
 async function saveColors(dName){
@@ -17042,6 +17176,10 @@ function _rideHasHappened(r){
 // Remove a driver's UNREAD "assigned" notification for a ride (the ride moved to someone else, so that alert is now wrong). v1273: the
 // outside-driver assignment and the normal reassignment each carried this block.
 function _clearUnreadAssignedNotif(driver, rideId){
+  if(fbDB && _isOwnOnly('kat:notifications') && driver!==_ownEntryName()){     // v1533: another driver's list is not loaded here: remove it on the server
+    _notifRemoveRemote(driver, function(n){ return n && !n.read && n.type==='assigned' && n.rideId===rideId; });
+    return;
+  }
   var list = notifications[driver];
   if(Array.isArray(list)){
     var before=list.length;
@@ -27699,6 +27837,33 @@ async function _archiveDriverClientRides(name){
   var done=await _moveRidesToArchive(plan.move, through);
   return done ? plan.move.length : -1;
 }
+async function _deactivateSubForArchive(loginName){
+  if(!loginName) return false;
+  var sub = subscriptions[loginName] = subscriptions[loginName]||{};
+  if(sub.deactivated===true) return false;
+  sub.deactivated = true;
+  sub.deactivatedAt = nowET().toISOString();
+  sub.deactivatedBy = (currentUser&&currentUser.name)||'';
+  sub.deactivatedByArchive = true;   // so Reactivate can undo exactly this and nothing a person did by hand
+  sub.comped = false; sub.upgraded = false;
+  await saveSubscriptions();
+  return true;
+}
+// Drivers archived before v1530 were never deactivated: do it once per session when an admin opens Access control or Archived Drivers.
+var _archivedSubsSynced=false;
+async function _syncArchivedSubs(){
+  if(_archivedSubsSynced || !isAdmin()) return;
+  _archivedSubsSynced=true;
+  try{
+    var archived = await storageGet('kat:archivedDrivers'); if(!Array.isArray(archived)) return;
+    var changed=false;
+    for(var i=0;i<archived.length;i++){
+      var rec=archived[i]; if(!rec || rec.reactivatedAt || !rec.data || !rec.data.login) continue;
+      if(await _deactivateSubForArchive(rec.data.login.name)) changed=true;
+    }
+    if(changed){ try{ renderAccessControl(); }catch(e){} }
+  }catch(e){ _swallowLog('syncArchivedSubs',e); }
+}
 async function _applyDriverArchive(name){
   await _ensureDriverPhotoLoaded(name);
   const loginEntry = USERS.find(function(u){ return USER_DRIVER_MAP[u.name]===name; });
@@ -27732,6 +27897,8 @@ async function _applyDriverArchive(name){
 
   // Cut off login the same proven way Deactivate does.
   if(loginEntry){ loginEntry.disabled = true; await saveDisabled(); }
+  // v1530: archiving also deactivates the subscription (App access OFF alone left "Trial 30d left" and the Confirm payment / Make free buttons live on a driver who is gone).
+  if(loginEntry){ try{ await _deactivateSubForArchive(loginEntry.name); }catch(e){ _swallowLog('archiveDeactivateSub',e); } }
 
   // Stop this driver from being re-merged in at next boot if they were admin-added.
   let added = await storageGet('kat:addedDrivers');
@@ -27831,6 +27998,10 @@ async function reactivateDriver(archiveId){
     if(existing){ existing.disabled = false; }
     else{ USERS.push({ name:d.login.name, initials:d.login.initials, password:d.login.password, role:d.login.role||'driver', disabled:false }); }
     await saveDisabled();
+    try{
+      var _sb=subscriptions[d.login.name];
+      if(_sb && _sb.deactivatedByArchive){ _sb.deactivated=false; delete _sb.deactivatedAt; delete _sb.deactivatedBy; delete _sb.deactivatedByArchive; await saveSubscriptions(); }
+    }catch(e){ _swallowLog('reactivateSub',e); }
     // Restore the addedDrivers record too, so future boots re-merge this driver normally,
     // exactly like any other admin-added driver - not something reactivation has to special-case.
     let added = await storageGet('kat:addedDrivers');
@@ -29905,6 +30076,7 @@ async function _saveCreateLogin(driverName){
   try{ renderAccessControl(); }catch(e){}
 }
 function renderAccessControl(){
+  try{ _syncArchivedSubs(); }catch(e){}
   if(!(currentUser && currentUser.role==='admin')){
     document.getElementById('access-control-list').innerHTML='<p style="color:var(--mid);">Admins only.</p>';
     return;
@@ -30018,6 +30190,7 @@ async function toggleUserAccess(userName, el){
 async function renderArchivedDrivers(){
   const box = document.getElementById('archived-drivers-list');
   if(!box) return;
+  _syncArchivedSubs();
   if(!(currentUser && currentUser.role==='admin')){ box.innerHTML='<p style="color:var(--mid);">Admins only.</p>'; return; }
   box.innerHTML = '<p style="color:var(--mid);font-size:.85rem;">Loading\u2026</p>';
 
@@ -36855,7 +37028,7 @@ function renderFinderFees(dName, start, end){
       const rowsG = g.items.map(e=>{
         const btn = `<button onclick="_unmarkSettledFee('one','${escAttr(e.name)}',${_feeIdArg(e.rid)})" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark unpaid</button>`;
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.35rem 0;border-top:1px solid var(--light);flex-wrap:wrap;">
-          <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} <button onclick="editRideFeeAmount(${_feeIdArg(e.rid)})" title="Change the fee amount" aria-label="Change the fee amount" style="padding:0 .35rem;background:none;border:1px solid var(--light);border-radius:6px;color:var(--mid);font-size:.7rem;cursor:pointer;">\u270e edit</button> \u00b7 ${escHtml(e.method)}</div></div>${btn}</div>`;
+          <div style="font-size:.76rem;min-width:0;line-height:1.35;"><b>${escHtml(e.client||'Ride')}</b><div style="font-size:.7rem;color:var(--mid);">${fmtDateShort(e.date)} \u00b7 $${e.fee.toFixed(2)} \u00b7 ${escHtml(e.method)}</div></div><div style="display:flex;gap:.4rem;flex-wrap:wrap;"><button onclick="editRideFeeAmount(${_feeIdArg(e.rid)})" style="padding:.3rem .6rem;background:#f5f0ff;border:1.5px solid #7c3aed;color:#6d28d9;border-radius:8px;font-family:inherit;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;">\u270e Edit fee</button>${btn}</div></div>`;
       }).join('');
       return `<details style="margin-top:.35rem;border:1px solid var(--light);border-radius:8px;padding:.3rem .55rem;"><summary style="font-size:.8rem;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;"><span>${escHtml(g.name)} <span style="font-weight:500;color:var(--mid);">\u2014 paid you $${tot.toFixed(2)} (${g.items.length} ride${g.items.length===1?'':'s'})</span></span><button onclick="event.preventDefault();event.stopPropagation();_unmarkSettledFee('all','${escAttr(g.name)}')" style="padding:.22rem .55rem;background:none;border:1.5px solid #dc2626;color:#dc2626;border-radius:8px;font-family:inherit;font-size:.7rem;font-weight:700;cursor:pointer;">\u21a9 Mark all unpaid</button></summary>${rowsG}</details>`;
     }).join('');
