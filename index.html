@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191534">
+<meta name="version" content="202608191536">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -34615,6 +34615,56 @@ async function _moveRidesToArchive(toArchive, cutoff){
 }
 registerAdminAction('rides_archive', _executeRidesArchive);
 
+// v1535: AUTOMATIC ARCHIVE. An admin's phone archives finished rides by itself, at most once a day, a minute after the app opens, so nobody has to remember
+// the button as the group grows (about 3,500 live rides at 18 drivers would be too big for phones to keep a saved copy of). It is the SAME move the
+// button makes (_executeRidesArchive: copy to the archive, check it landed on the server, write the client index, only then take the rides out of the
+// live list; nothing is deleted), and only runs when it is safe: admin, online, live data loaded, nothing waiting to be sent, at least 25 rides ready.
+// A short lock on the server (globalSettings/archiveLock) keeps two admin phones from running it at the same time.
+var AUTO_ARCHIVE_MIN = 25, AUTO_ARCHIVE_MAX = 400, AUTO_ARCHIVE_EVERY_MS = 20*3600*1000;
+// Quiet hours (Eastern): the run waits for 9 PM - 6 AM, when drivers are not saving rides, unless this many rides have piled up.
+var AUTO_ARCHIVE_QUIET_FROM = 21, AUTO_ARCHIVE_QUIET_TO = 6, AUTO_ARCHIVE_ANYTIME_AT = 150;
+async function _autoArchiveRides(force){
+  try{
+    if(!fbDB || !currentUser || !isAdmin()) return 'no-admin';
+    if(window._fbConnected===false || window._dataFresh===false || window._dataLoadFailed || window._ridesLoadFailed) return 'not-ready';
+    if(!(window._fbReadOk && window._fbReadOk['kat:feePayments'])) return 'fees-not-loaded';       // fee status decides what may move
+    try{ if(_outboxCount()>0 || _gobList().length>0) return 'changes-waiting'; }catch(e){}
+    var last=0; try{ last=parseInt(localStorage.getItem('nda-autoarch-at')||'0',10)||0; }catch(e){}
+    if(!force && Date.now()-last < AUTO_ARCHIVE_EVERY_MS) return 'too-soon';
+    var cutoff=_archiveCutoffStr(), list=_ridesToArchive(cutoff);
+    if(list.length < AUTO_ARCHIVE_MIN){ try{ localStorage.setItem('nda-autoarch-at', String(Date.now())); }catch(e){} return 'few'; }
+    var _h=nowET().getHours(), _quiet=(_h>=AUTO_ARCHIVE_QUIET_FROM || _h<AUTO_ARCHIVE_QUIET_TO);
+    if(!force && !_quiet && list.length < AUTO_ARCHIVE_ANYTIME_AT) return 'wait-quiet';        // not counted as a run: tried again later
+    // lock: only one phone at a time (a stale lock older than 15 minutes is ignored)
+    var me=(currentUser&&currentUser.name)||'admin', got=false;
+    try{
+      var res=await Promise.race([ fbRef('nda/kat/globalSettings/archiveLock').transaction(function(cur){
+        if(cur && cur.at && Date.now()-cur.at < 15*60*1000) return;          // someone else is archiving: leave it
+        return { by:me, at:Date.now() };
+      }), new Promise(function(r){ setTimeout(function(){ r(null); }, 8000); }) ]);
+      got = !!(res && res.committed);
+    }catch(e){ got=false; }
+    if(!got) return 'locked';
+    try{
+      // rides that arrived or changed while the lock was taken: recompute, and cap one run
+      var fresh=_ridesToArchive(cutoff);
+      if(fresh.length < AUTO_ARCHIVE_MIN) return 'few';
+      var batch=fresh.slice(0, AUTO_ARCHIVE_MAX);
+      if(batch.length < fresh.length){ /* partner legs travel together: trim to a set that keeps pairs whole */
+        var ids={}; batch.forEach(function(r){ ids[String(r.id)]=true; });
+        batch=batch.filter(function(r){ return (r.pairId==null) || fresh.filter(function(x){ return String(x.pairId)===String(r.pairId); }).every(function(x){ return ids[String(x.id)]; }); });
+      }
+      if(!batch.length) return 'few';
+      var ok=await _moveRidesToArchive(batch, cutoff);
+      try{ localStorage.setItem('nda-autoarch-at', String(Date.now())); }catch(e){}
+      try{ _logCrash('auto-archive', (ok?'moved ':'FAILED to move ')+batch.length+' ride(s) dated before '+cutoff); }catch(e){}
+      return ok ? 'done' : 'failed';
+    } finally {
+      try{ fbRef('nda/kat/globalSettings/archiveLock').remove(); }catch(e){}
+    }
+  }catch(e){ _swallowLog('autoArchive',e); return 'error'; }
+}
+
 registerAdminAction('ride_delete', async function(p){
   rides=rides.filter(function(r){ return !(r && (r.id===p.id || String(r.id)===String(p.id))); });
   await saveRides();
@@ -38965,6 +39015,8 @@ function enterApp(){
   setTimeout(function(){ if(typeof check24hOverrides==='function') check24hOverrides(); }, 2500);
   setTimeout(function(){ if(typeof _escalateTransfers==='function') _escalateTransfers(); }, 2700);
   setTimeout(function(){ if(typeof checkForActiveSOSOnLogin==='function') checkForActiveSOSOnLogin(); }, 2000);
+  setTimeout(function(){ try{ _autoArchiveRides(); }catch(e){ _swallowLog('autoArchive',e); } }, 75000);   // v1535: automatic archive, at most once a day
+  setInterval(function(){ try{ _autoArchiveRides(); }catch(e){ _swallowLog('autoArchive',e); } }, 30*60*1000);   // v1536: an admin phone left open picks the quiet hours up by itself
   const sosBtnEl=document.getElementById('sos-btn'); if(sosBtnEl) sosBtnEl.style.display='flex';
   if(typeof startSOSPolling==='function') startSOSPolling();
   if(typeof startClientRequestPolling==='function') startClientRequestPolling();
