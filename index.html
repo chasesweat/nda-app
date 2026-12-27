@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191541">
+<meta name="version" content="202608191543">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -8405,10 +8405,33 @@ function _milesFailUI(p, why){
   var st=document.getElementById(p==='q'?'q-mileage-status':'qa-mileage-status');
   if(st) st.innerHTML='<span style="color:#b45309;font-weight:600;">\u26A0\uFE0F Couldn\u2019t measure the distance'+(why?' ('+escHtml(why)+')':'')+' \u2014 the price does not include mileage.</span> <span style="color:#7c3aed;cursor:pointer;text-decoration:underline;" onclick="forceRecalcMileage(\''+p+'\')">Try again</span>';
 }
+// v1542: a ride was saved at $54 instead of about $300 because its distance was still blank when Schedule was tapped (the lookup had not finished, or never ran),
+// and the check below only reacted to a lookup that had FAILED. Now, if both addresses are filled in and there is no distance yet, measure it first and wait for the
+// answer (which re-prices the form); only a lookup that then fails brings up the "Book anyway?" question.
 async function _confirmMilesMeasured(p){
-  if(!window._milesFailed || !window._milesFailed[p]) return true;
+  try{
+    var _pu0=((document.getElementById(p+'-pickup')||{}).value||'').trim(), _dp0=((document.getElementById(p==='q'?'q-dropoff':'qa-home')||{}).value||'').trim();
+    var _mv=function(){ return parseFloat((document.getElementById(p==='q'?'q-miles':'qa-miles-hidden')||{}).value)||0; };
+    if(_pu0 && _dp0 && _pu0.length>=5 && _dp0.length>=5 && !_mv() && !(window._milesFailed && window._milesFailed[p])){
+      try{ clearTimeout(mileageTimer); }catch(e){}
+      try{ clearTimeout(_qaMileageTimer); }catch(e){}
+      try{ showToast('Measuring the distance\u2026'); }catch(e){}
+      if(p==='q') await calcMileage(); else await _qaCalcMileage();
+      try{ if(p==='q') calcQuote(); else recalcQa(); }catch(e){}
+    }
+  }catch(e){ try{ _swallowLog('confirmMiles',e); }catch(_e){} }
   var t=(document.getElementById(p+'-type')||{}).value;
   var pu=((document.getElementById(p+'-pickup')||{}).value||'').trim(), dp=((document.getElementById(p==='q'?'q-dropoff':'qa-home')||{}).value||'').trim();
+  // v1543: a plain Round Trip / One Way is priced ONLY on mileage (tripMath), so a distance of 0 is never right for one: the price is then just the pickup
+  // fee and surcharges (a Gainesville - Mercedes-Benz Stadium round trip saved at $54 instead of about $275). Whatever made the distance 0 (a lookup
+  // that gave nothing, a saved route with no length, both boxes on the same address), ask before booking it.
+  if(pu && dp && (t==='ROUND TRIP' || t==='ONE WAY') && !(window._milesFailed && window._milesFailed[p])){
+    var _mz=parseFloat((document.getElementById(p==='q'?'q-miles':'qa-miles-hidden')||{}).value)||0;
+    if(!_mz){
+      return await askConfirm('This trip is priced by mileage, but its distance is 0 miles, so the price is only the pickup fee and surcharges and is far too low. Book it anyway?', {title:'No distance', yes:'Book anyway', no:'Go back', danger:false});
+    }
+  }
+  if(!window._milesFailed || !window._milesFailed[p]) return true;
   if(!pu || !dp) return true;       // nothing to measure
   return await askConfirm('The distance for this trip could not be measured, so the price does not include mileage and may be too low. Book it anyway?', {title:'Distance not measured', yes:'Book anyway', no:'Go back', danger:false});
 }
@@ -10864,9 +10887,20 @@ async function saveQuote(){
   try{ return await _saveQuoteInner(); }
   finally{ window._qSaving=false; if(btn){ btn.disabled=false; btn.style.opacity=''; } try{ qCheckLegs(true); }catch(e){} }
 }
+// v1542: a ride was saved with the street address as its client name. Ask before using a name that reads like an address.
+function _clientLooksLikeAddress(n){
+  n=String(n||'').trim();
+  if(!/^\d{1,6}\s+\S/.test(n)) return false;
+  return /\b(rd|road|st|street|ave|avenue|dr|drive|ln|lane|blvd|boulevard|ct|court|cir|circle|pkwy|parkway|way|hwy|highway|trl|trail|pl|place|terr|terrace)\b/i.test(n) || /,\s*[A-Za-z]{2}\b/.test(n) || /\b\d{5}\b/.test(n);
+}
+async function _confirmClientNotAddress(client){
+  if(!_clientLooksLikeAddress(client)) return true;
+  return await askConfirm('\u201c'+client+'\u201d looks like an address, not a person\u2019s name. Use it as the client name anyway?', {title:'Client name', yes:'Use it', no:'Go back', danger:false});
+}
 async function _saveQuoteInner(){
   const client=document.getElementById('q-client').value.trim();
   if(!client){showToast('Please enter a client name','error');return;}
+  if(!(await _confirmClientNotAddress(client))) return;
   // v1318: a date is required to schedule (surcharges depend on it) - same as Quick Add.
   if((document.getElementById('q-type')||{}).value==='AP ROUND TRIP' && !qCheckLegs()){ showToast('Check both leg confirmation boxes before scheduling','error'); return; }   // v1405
   if(!((document.getElementById('q-date')||{}).value||'')){ showToast('Date is required to schedule a ride','error'); try{ document.getElementById('q-date').focus(); }catch(e){} return; }
@@ -25155,6 +25189,7 @@ async function _saveQuickAddRideInner(){
   if(!date)  {errEl.textContent='Date is required.'; _reenableBtn(); return;}
   errEl.textContent='';
   if(saveBtn){ saveBtn.disabled=true; saveBtn.style.opacity='0.55'; }
+  if(!(await _confirmClientNotAddress(client))){ _reenableBtn(); return; }
   const qaType = document.getElementById('qa-type').value;
   if(!(await _confirmIfPossibleDuplicate('qa'))){ _reenableBtn(); return; }
   if(!(await _confirmIfSameAddress('qa'))){ _reenableBtn(); return; }
