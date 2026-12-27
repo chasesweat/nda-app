@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191538">
+<meta name="version" content="202608191541">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -7873,7 +7873,27 @@ function loadGoogleMapsAPI(){
   script.src = `https://maps.googleapis.com/maps/api/js?key=${GMAPS_KEY}&libraries=places,geometry&callback=onGoogleMapsReady`;
   script.async = true;
   script.defer = true;
+  // v1540: a Maps script that failed to arrive (weak signal, a dropped connection) used to stay on the page as a dead tag, so
+  // loadGoogleMapsAPI() found it and never tried again: distances then failed until the app was closed and reopened. Remove the dead tag so the next call retries.
+  script.onerror = function(){ try{ script.remove(); }catch(e){} try{ _dmLog('script-failed'); }catch(e){} };
   document.head.appendChild(script);
+}
+// v1540: distance lookups that fail leave one short line in the crash log (status only, no addresses) so a "sometimes" report can be traced.
+var _dmLogN = 0;
+function _dmLog(what){
+  try{ if(_dmLogN++ >= 12) return; _logCrash('distance-fail', String(what)+' | maps '+(gmapsService?'ready':'missing')+' | online '+(navigator.onLine!==false)); }catch(e){}
+}
+function _mapsReady(maxMs){
+  return new Promise(function(resolve){
+    if(gmapsService) return resolve(true);
+    try{ loadGoogleMapsAPI(); }catch(e){}
+    var waited=0;
+    (function tick(){
+      if(gmapsService) return resolve(true);
+      if(waited>=maxMs) return resolve(false);
+      waited+=250; setTimeout(tick,250);
+    })();
+  });
 }
 
 window.onGoogleMapsReady = function(){
@@ -7952,13 +7972,29 @@ function _qaDebounceMileage(){
 async function _resolveRouteMeters(pu, dp){
   var locked=getLockedRoute(pu,dp);
   if(locked) return { meters:locked.meters, seconds:locked.seconds, fresh:false };
-  var result=await _dmPromise({
-    origins:[pu], destinations:[dp],
-    travelMode:google.maps.TravelMode.DRIVING,
-    unitSystem:google.maps.UnitSystem.IMPERIAL,
-  });
-  var el=result.rows[0].elements[0];
-  if(el.status!=='OK') throw new Error(el.status);
+  // v1540: wait for Maps if it is still loading (it retries the script itself), try a transient Google error up to 3 times, and give up with a
+  // plain reason instead of hanging. Every final failure leaves a "distance-fail" line in the crash log.
+  if(!gmapsService){
+    if(!(await _mapsReady(8000))){ _dmLog('Maps did not load'); throw new Error('Maps did not load'); }
+  }
+  var el=null, lastErr=null;
+  for(var _try=0; _try<3; _try++){
+    try{
+      var result=await _dmPromise({
+        origins:[pu], destinations:[dp],
+        travelMode:google.maps.TravelMode.DRIVING,
+        unitSystem:google.maps.UnitSystem.IMPERIAL,
+      });
+      el=result.rows[0].elements[0];
+      if(el.status==='OK'){ lastErr=null; break; }
+      lastErr=new Error(el.status);
+    }catch(e){ lastErr=e; }
+    var _m=String((lastErr&&lastErr.message)||'');
+    // Only errors that can clear up on their own are retried; a bad address (NOT_FOUND, ZERO_RESULTS) or a refused key is not.
+    if(!/UNKNOWN_ERROR|OVER_QUERY_LIMIT|OVER_DAILY_LIMIT|Timed out/i.test(_m)) break;
+    await new Promise(function(r){ setTimeout(r, 1200*(_try+1)); });
+  }
+  if(lastErr || !el || el.status!=='OK'){ var _e=lastErr||new Error((el&&el.status)||'No result'); _dmLog(_e.message); throw _e; }
   var meters=el.distance.value, seconds=el.duration.value;
   setLockedRoute(pu,dp,meters,seconds);
   return { meters:meters, seconds:seconds, fresh:true };
@@ -8193,7 +8229,15 @@ function _metersToMiles(m){ return m/1609.344; }
 function _floorMiles(m){ return Math.floor(_metersToMiles(m)); } // rounds DOWN to match the sheet's convention
 function _dmPromise(req){
   return new Promise(function(resolve,reject){
-    cachedDistanceMatrix(req, function(resp,status){ if(status==='OK') resolve(resp); else reject(new Error(status)); });
+    var done=false;
+    // v1540: if Google never answers (a connection that dropped mid-request) the lookup used to sit on "Calculating..." for ever.
+    var t=setTimeout(function(){ if(done) return; done=true; reject(new Error('Timed out')); }, 12000);
+    try{
+      cachedDistanceMatrix(req, function(resp,status){
+        if(done) return; done=true; clearTimeout(t);
+        if(status==='OK') resolve(resp); else reject(new Error(status));
+      });
+    }catch(e){ if(!done){ done=true; clearTimeout(t); reject(e); } }
   });
 }
 
@@ -8375,15 +8419,10 @@ async function calcMileage(){
 
   // Ensure Google Maps is loaded
   if(!gmapsLoaded){
-    loadGoogleMapsAPI();
     statusEl.textContent = 'Loading Maps…';
-    // Wait up to 5 seconds for it to load
-    let waited = 0;
-    while(!gmapsLoaded && waited < 5000){
-      await new Promise(r=>setTimeout(r,200));
-      waited += 200;
-    }
-    if(!gmapsLoaded){ _clearQuoteMiles(); _milesFailUI('q','Maps did not load'); return; }
+    // v1540: wait up to 8 seconds, and _mapsReady() reloads the Maps script if the first try never arrived
+    await _mapsReady(8000);
+    if(!gmapsLoaded){ _dmLog('Maps did not load (quote)'); _clearQuoteMiles(); _milesFailUI('q','Maps did not load'); return; }
   }
 
   statusEl.textContent = 'Getting distance…';
@@ -9879,6 +9918,15 @@ function _icsStampUtc(dt){
 // others were rebuilt (v1167/v1168). opts.uid is the UID prefix ('nda-' or 'nda-fw-', so the two
 // kinds can never collide as "the same event"), opts.stamp the DTSTAMP, opts.desc is passed on
 // to _icsEventDesc (e.g. {includeDriver:true}). Events carry their own trailing CRLF.
+// v1539: the event LOCATION is where the DRIVER goes to meet the client, never the airport street. AP PICK UP: the pickup is the airport, so the
+// location is the client's address (the destination); other types: the pickup, else the home address. An address that is an airport / terminal
+// (_isAirportAddressText) is skipped for every ride type; if nothing else is known the location is left blank rather than showing the airport.
+function _icsLocation(r){
+  var isAP=function(a){ try{ return _isAirportAddressText(a); }catch(e){ return false; } };
+  var c = (r.type==='AP PICK UP') ? [r.home, r.destination, r.dropoff, r.pickup] : [r.pickup, r.home, r.destination, r.dropoff];
+  for(var i=0;i<c.length;i++){ if(c[i] && String(c[i]).trim() && !isAP(c[i])) return String(c[i]).trim(); }
+  return '';
+}
 function _icsVEvent(r, opts){
   opts = opts || {};
   var startDt=_icsZonedTimeToUtc(r.date, r.time||'09:00', 'America/New_York');
@@ -9887,7 +9935,7 @@ function _icsVEvent(r, opts){
     +'\r\nDTSTART:'+_icsStampUtc(startDt)+'\r\nDTEND:'+_icsStampUtc(endDt)
     +'\r\nSUMMARY:'+icsEscape(_icsEventTitle(r))
     +'\r\nDESCRIPTION:'+icsEscape(_icsEventDesc(r, opts.desc))
-    +'\r\nLOCATION:'+icsEscape(r.pickup||r.home||'')
+    +'\r\nLOCATION:'+icsEscape(_icsLocation(r))
     +'\r\nEND:VEVENT\r\n';
 }
 function _icsCalendar(events){
@@ -15896,7 +15944,7 @@ function openRideModal(id){
   var _canDispatch=canAssignOnRide(r);
   if(_dx){ _dx.style.display=_canDispatch?'':'none'; _dx.classList.remove('open'); }
   const dSel=document.getElementById('rm-driver-select');
-  dSel.innerHTML=driverOptionsHTML(_displayRideDriver(r)||r.driver, r.date, r.time);
+  dSel.innerHTML=driverOptionsHTML(_displayRideDriver(r)||r.driver, r.date, r.time, false, true);
   // Confirmation-sent unmark, folded into Dispatch Tools alongside driver reassignment —
   // same audience (creator/admin), one collapsed panel instead of two separate controls.
   // The "Confirmation text sent · tap to unmark" indicator used to live here. Removed —
@@ -24996,7 +25044,7 @@ function _gatherQaRide(client, qaType){
     vehicle2:document.getElementById('qa-xxl')?.checked?(document.getElementById('qa-vehicle2')?.value||''):'',
     driver2: document.getElementById('qa-xxl')?.checked?(document.getElementById('qa-driver2')?.value||''):'',
     price2:  document.getElementById('qa-xxl')?.checked?(parseFloat(document.getElementById('qa-price2')?.value)||0):0,
-    driver:  document.getElementById('qa-driver').value || (getClientOwner(client)||'') || getMyDriverName() || '',
+    driver:  (function(v){ return (v && v!=='__outside__') ? v : ''; })(document.getElementById('qa-driver').value) || (getClientOwner(client)||'') || getMyDriverName() || '',
     price:   parseFloat(document.getElementById('qa-price').value)||0,
     sprinterHours: parseFloat(document.getElementById('qa-sprinter-hours')?.value)||0,
     pickup:  document.getElementById('qa-pickup').value.trim(),gateCode:document.getElementById('qa-gate-code')?.value.trim()||'',private:!!document.getElementById('qa-private')?.checked,
@@ -32052,7 +32100,13 @@ function driverSubActive(dName){
   }catch(e){ return true; }
 }
 
-function driverOptionsHTML(selected, dateStr, timeStr, allowUnavailable){
+function driverOptionsHTML(selected, dateStr, timeStr, allowUnavailable, allowOutside){
+  // v1540: the literal placeholder value '__outside__' must never be a ride's driver. It used to be offered in EVERY driver
+  // picker, but only the ride card's Dispatch tools (allowOutside) can open the name/phone prompt that turns it into a real
+  // outside driver. Picked in Quick Add or the Quote form it was saved as the driver's name ("__outside__"), so the card read
+  // as an outside driver with nobody assigned. A ride that already carries it is shown as "Pick a driver" so it can be fixed.
+  var _badOutside = (selected==='__outside__');
+  if(_badOutside) selected='';
   // Available drivers first, unavailable/unpaid pushed to the bottom - a stable sort so each
   // group keeps its own original relative order, it just splits into two blocks instead of
   // being scattered throughout the list.
@@ -32073,8 +32127,9 @@ function driverOptionsHTML(selected, dateStr, timeStr, allowUnavailable){
     : '';
   // v1341/v1342: no "Unassigned" choice any more - a ride always has a driver (a blank one is the client's owner). With nothing chosen yet
   // the list starts on you (or the first driver) instead of a blank.
-  if(!selected){ var _dflt=(typeof defaultRideDriver==='function')?defaultRideDriver():''; selected = (DRIVERS.indexOf(_dflt)>=0) ? _dflt : (sorted[0]||''); }
-  return outsideOpt + sorted.map(d=>{
+  if(!selected && !_badOutside){ var _dflt=(typeof defaultRideDriver==='function')?defaultRideDriver():''; selected = (DRIVERS.indexOf(_dflt)>=0) ? _dflt : (sorted[0]||''); }
+  var _pickOpt = _badOutside ? '<option value="" selected disabled>Pick a driver\u2026</option>' : '';
+  return _pickOpt + outsideOpt + sorted.map(d=>{
     const paid  = driverSubActive(d);
     const avail = isDriverAvailable(d, dateStr, timeStr);   // time-aware: part-day blocks count (v1226)
     // Unpaid outranks unavailable: they can't take work at all until they're paid up.
@@ -32085,7 +32140,7 @@ function driverOptionsHTML(selected, dateStr, timeStr, allowUnavailable){
     // now disabled too, not just greyed (v1226).
     const dis = ((!paid || (!avail && !allowUnavailable && !_isSelfDriver(d))) && d!==selected) ? ' disabled' : '';   // v1342: you can always pick yourself   // allowUnavailable (v1321): still labelled unavailable, but pickable
     return `<option value="${d}"${sel}${style}${dis}>${label}</option>`;
-  }).join('') + `<option value="__outside__" style="color:#7c3aed;">+ Outside driver (not in the group)...</option>`;
+  }).join('') + (allowOutside ? `<option value="__outside__" style="color:#7c3aed;">+ Outside driver (not in the group)...</option>` : '');
 }
 async function persistDriverProfiles(dName){
   if(dName!=null) return await storageSetOne('kat:driverProfiles', dName, DRIVER_PROFILES[dName], DRIVER_PROFILES);
