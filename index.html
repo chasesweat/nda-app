@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191543">
+<meta name="version" content="202608191553">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -723,6 +723,7 @@ button.cancel-red:active{background:#b91c1c!important;border-color:#b91c1c!impor
     <div id="dash-confirmations" style="margin-bottom:1.5rem;"></div>
     <div id="dash-needs-attention" style="margin-bottom:1.5rem;"></div>
     <div id="dash-push-health" style="margin-bottom:1.5rem;"></div>
+    <div id="dash-ratings" style="margin-bottom:1.5rem;"></div>
     <div id="dash-awaiting-invoice-past" style="margin-bottom:1.5rem;"></div>
     <!-- INFO -->
     <div style="font-size:.72rem;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--mid);margin-bottom:.75rem;" id="dash-upcoming-label">Your upcoming rides</div>
@@ -1046,6 +1047,7 @@ button.cancel-red:active{background:#b91c1c!important;border-color:#b91c1c!impor
         <button onclick="openAddClientModal()" class="tb-btn tb-btn-primary">+ Add Client</button>
         <span class="mtip-btn-wrap-inline"><button onclick="document.getElementById('client-csv-input').click()" class="tb-btn">⬆ Import CSV</button><span class="mtip-dot mtip-dot-badge" id="mtd-cl-import" onclick="toggleMtip('cl-import')" title="What&#8217;s this?">i</span></span><div class="mtip-pop" id="mtp-cl-import">Any column order works &mdash; it sorts names, phones, emails, and addresses into the right fields automatically.</div>
         <span class="mtip-btn-wrap-inline"><button onclick="repairImportedClients()" class="tb-btn" title="Fix imported contacts (misfiled phone/email/address) and strip leftover ride labels from client names">&#x1F527; Clean up</button><span class="mtip-dot mtip-dot-badge" id="mtd-cl-cleanup" onclick="toggleMtip('cl-cleanup')" title="What&#8217;s this?">i</span></span><div class="mtip-pop" id="mtp-cl-cleanup">Fixes misfiled contact info, strips leftover ride labels (like &ldquo;2XL &hellip; 1 of 2&rdquo;) from names, and merges duplicates.</div>
+        <button onclick="scanClientOwners()" id="scan-owners-btn" class="tb-btn" style="display:none;" title="One-time check: clients whose owner looks wrong (for example a client of Kat's shown as another driver's)">&#128269; Check owners</button>
         <button onclick="openRequestClientModal()" id="request-client-btn" class="tb-btn" title="Ask another driver to release a client to you">&#129309; Request a client</button>
         <button onclick="shareMyBookingLink()" id="share-booking-link-btn" class="tb-btn" title="Send your booking link to a client">&#128279; Share booking link</button>
         <button onclick="_showBookingRequestsModal()" id="booking-requests-btn" class="tb-btn" title="Review what clients have submitted through your booking link">&#128203; Booking requests</button>
@@ -12177,7 +12179,10 @@ async function _setRideDriverQuick(r,newDriver){
   return true;
 }
 // Day-before confirmation text, offered right after booking a ride for tomorrow. The driver can be set here first: the text names the driver.
-function showTomorrowConfirmPrompt(ride){
+function showTomorrowConfirmPrompt(ride, opts){
+  // v1550: opts.driverChange = the driver changed AFTER the confirmation went out. Same window, same text box, same group, same Send button; only the
+  // heading differs, and sending clears the "driver changed" mark (buildConfirmationText puts the "new driver" line first while it is set).
+  var _dc=!!(opts&&opts.driverChange);
   if(!confirmTextGate()) return;
   const first=(String(ride.client||'').trim().split(' ')[0])||'';
   const isiOS=/iPad|iPhone|iPod/.test(navigator.userAgent||'');
@@ -12185,8 +12190,8 @@ function showTomorrowConfirmPrompt(ride){
   back.setAttribute('data-tconf-modal','1');
   back.style.cssText='position:fixed;inset:0;background:rgba(20,8,40,.6);z-index:13000;display:flex;align-items:center;justify-content:center;padding:1rem;';
   back.innerHTML='<div style="background:var(--white);border-radius:16px;max-width:400px;width:100%;max-height:90vh;overflow-y:auto;padding:1.25rem;box-shadow:0 20px 50px rgba(0,0,0,.4);">'
-    +'<div style="font-size:1.05rem;font-weight:700;color:var(--black);margin-bottom:.3rem;">\u2705 Ride saved'+(first?' \u2014 '+escHtml(first):'')+'</div>'
-    +'<div style="font-size:.82rem;color:var(--mid);margin-bottom:.75rem;">This ride is '+(ride.date===toDateStr(nowET())?'today':'tomorrow')+', so send the confirmation text now. Set who is driving first \u2014 the text names the driver.</div>'
+    +'<div style="font-size:1.05rem;font-weight:700;color:var(--black);margin-bottom:.3rem;">'+(_dc?'\uD83D\uDD04 Driver changed':'\u2705 Ride saved')+(first?' \u2014 '+escHtml(first):'')+'</div>'
+    +'<div style="font-size:.82rem;color:var(--mid);margin-bottom:.75rem;">'+(_dc?'The driver changed after the confirmation went out. Send the updated confirmation text so the client knows who is driving now.':'This ride is '+(ride.date===toDateStr(nowET())?'today':'tomorrow')+', so send the confirmation text now. Set who is driving first \u2014 the text names the driver.')+'</div>'
     +'<label style="display:block;font-size:.72rem;font-weight:700;color:var(--mid);text-transform:uppercase;letter-spacing:.5px;margin-bottom:3px;">Driver</label>'
     +'<select id="tconf-driver" style="width:100%;box-sizing:border-box;padding:.55rem .7rem;border:1.5px solid var(--light);border-radius:8px;font-family:inherit;font-size:.9rem;margin-bottom:.4rem;"></select>'
     +'<div id="tconf-warn" style="display:none;color:#b45309;font-size:.75rem;margin-bottom:.5rem;"></div>'
@@ -12215,6 +12220,7 @@ function showTomorrowConfirmPrompt(ride){
     // Marked sent and saved BEFORE handing off to Messages (switching apps can interrupt the save).
     _protectRide(ride.id);
     _confirmAskLater(ride);       // v1474 (B7): marked only after the sender says the text went out
+    if(_dc){ ride.driverChangedPending=false; try{ touchRide(ride,'driver-change confirmation text opened'); }catch(e){} }
     try{ const ok=await saveRides(); if(ok) window._pendingUnsavedRideIds.delete(ride.id); }catch(e){ _swallowLog("saveRides",e); }
     back.remove();
     window.location.href=smsUrl;
@@ -15830,73 +15836,19 @@ function _driverChangeClientMessage(ride, newDriverName, newDriverPhone){
 // Each step is independently wrapped: one recipient's send failing (no phone on file, share
 // sheet dismissed) must not silently swallow the other two.
 async function notifyDriverChange(ride, oldDriverName, newDriverName){
-  // Reported: this used to fire all three notifications silently and automatically the
-  // moment a driver was reassigned — no prompt, straight to a text message — and in
-  // practice only the owner notice reliably went out; the new-driver and client texts were
-  // going missing. Root cause is a real platform quirk, not a logic bug: the owner step has
-  // no file attachment, so it sends via a plain `sms:` navigation; the other two attach a
-  // vCard/driver-card image, so they go through navigator.share() instead — a MODAL, blocking
-  // UI the user has to personally dismiss before the awaited promise resolves and the next
-  // step can even begin. Firing the plain sms: navigation FIRST risked disrupting the JS
-  // context needed for the two share()-based steps that came after it. Two changes: (1) an
-  // explicit confirm before anything fires at all, matching what was actually asked for, and
-  // (2) the two share()-based notifications (new driver, client) now fire BEFORE the owner's
-  // plain sms: step, not after — so the ones that were quietly going missing get their turn
-  // first, while the more reliable owner notice still goes out either way.
-  if(!await askConfirm('Notify everyone about this driver change?\n\n\u2022 '+(oldDriverName?('New driver ('+newDriverName+')'):newDriverName)+' gets the assignment + client contact\n\u2022 '+(ride.client||'The client')+' gets a text with the new driver\'s info\n\u2022 The client\'s owner gets an internal notice\n\nEach opens Messages/Share one at a time \u2014 you\'ll confirm each yourself.')) return;
-  const newPhone = (DRIVER_PROFILES[newDriverName]||{}).phone || '';
-
-  // 1. New driver — assignment notice, WITH the client's vCard attached (reusing the same
-  // buildClientVCard used by sendClientVCardToDriver/sendClientPhone from v586) so the driver
-  // can save the client's contact the same way they would for a normal assignment.
-  // Deliberately scoped to ONLY this recipient — the client's own vCard must never go to the
-  // client themselves (step 3, below) or to the owner (step 2). Those two stay exactly as
-  // they were; only this one gets a file.
-  //
-  // Same class of bug as sendAllConf's vcard/phone rows (v788), reached through a completely
-  // different door: if the NEW driver is already this client's resolved owner, they already
-  // have the contact - attaching it again is noise. NOT using the feeOwnerFor(...)||ride.driver
-  // fallback pattern the confirmation-checklist fix used, on purpose - by the time this
-  // function runs, ride.driver has ALREADY been updated to newDriverName, so that fallback
-  // would make this comparison trivially true on every single reassignment and silently drop
-  // the vCard from every one of them. Only suppresses when a real, resolved owner is confidently
-  // known and matches; any ambiguity defaults to sending, same as it always has.
-  try{
-    if(newPhone){
-      const driverMsg = 'You\u2019ve been assigned '+(ride.client||'a client')+'\u2019s ride on '+(fmtDateShort(ride.date)||'')+' at '+(fmtTime12(ride.time)||'')+(ride.pickup?('. Pickup: '+ride.pickup):'')+'.';
-      let driverFiles=[];
-      var _resolvedClientOwner = (_rideClientOwner(ride) || '').trim();
-      var _newDriverOwnsClient = _resolvedClientOwner && (_resolvedClientOwner === (newDriverName||'').trim());
-      if(!_newDriverOwnsClient){
-        try{ const vcf=(window._confFilesMap&&window._confFilesMap[ride.id]&&window._confFilesMap[ride.id].vcard) || buildClientVCard(ride); if(vcf) driverFiles=[vcf]; }catch(e){ console.warn('client vcard build for driver-change failed',e); }
-      }
-      await _sendTextWithFiles([_phoneDigits(newPhone)], driverMsg, driverFiles);
-    }
-  }catch(e){ console.warn('new driver SMS failed',e); }
-
-  // 2. Client — the exact specified message, with the new driver's card image attached.
-  await new Promise(function(r){ setTimeout(r, 400); });
-  try{
-    const clientPhone = clientPhoneFor(ride);
-    if(clientPhone){
-      let files=[];
-      try{ const card=await warmDriverCardImage(newDriverName); if(card) files=[card]; }catch(e){}
-      const clientMsg = _driverChangeClientMessage(ride, newDriverName, newPhone);
-      await _sendTextWithFiles([_phoneDigits(clientPhone)], clientMsg, files);
-    } else {
-      showToast('\u26A0\uFE0F No client phone on file \u2014 driver-change text to '+(ride.client||'the client')+' was not sent','error');
-    }
-  }catch(e){ console.warn('client driver-change text failed',e); showToast('\u26A0\uFE0F Could not send the driver-change text to the client','error'); }
-
-  // 3. Client owner(s) — short internal notice, fires last (plain sms: navigation, no files).
-  await new Promise(function(r){ setTimeout(r, 400); });
-  try{
-    const ownerPhones = _ownerPhonesForClient(ride.client);
-    if(ownerPhones.length){
-      const ownerMsg = 'Driver changed on '+(ride.client||'a client')+'\u2019s '+(fmtDateShort(ride.date)||'')+' ride: now '+newDriverName+(oldDriverName?' (was '+oldDriverName+')':'')+'.';
-      await _sendTextWithFiles(ownerPhones, ownerMsg, []);
-    }
-  }catch(e){ console.warn('owner driver-change notice failed',e); }
+  // v1550: a driver change after the confirmation went out now opens the SAME confirmation text window as everywhere else (preview of the text, the
+  // same group of people, one Send button), with the "your new driver is ..." line first. Chase: "Can it not just work exactly like the confirmation
+  // text flow works?" This replaces the v1548/v1549 sheets. The new driver is in that group text; the client's contact card is no longer sent to them by this
+  // step (it is still in the confirmation checklist and on the ride card). Earlier history: the old three-text chain (new driver, client, owner) opened
+  // one text after another and the client's was the one that went missing.
+  try{ var _o=document.querySelector('[data-tconf-modal]'); if(_o) _o.remove(); }catch(e){}
+  if(!ride || !newDriverName) return;
+  showTomorrowConfirmPrompt(ride, { driverChange:true });
+}
+// Reopen the driver-change sheet for a ride that still says "driver changed" (Dispatch tools).
+function reopenDriverChangeNotices(id){
+  var r=_rideById(id); if(!r || !r.driver) return;
+  notifyDriverChange(r, '', r.driver);
 }
 
 // ═══════════════════════════════════════════
@@ -15944,6 +15896,18 @@ function _renderPrepaidSlot(r, _canDispatch){
           _own='<button onclick="openPrepaid('+r.id+',false)" style="width:100%;margin-bottom:.6rem;padding:.55rem .8rem;background:none;color:#15803d;border:1.5px solid #15803d;border-radius:8px;font-family:inherit;font-size:.84rem;font-weight:700;cursor:pointer;">\uD83D\uDCB5 This ride paid in advance</button>';
         }
         _dxExtra.innerHTML = _own + _dxExtra.innerHTML;
+      }
+    }catch(e){}
+    // v1548: the driver changed after the confirmation went out and the notices may not all have been sent: offer the sheet again.
+    try{
+      if(_canDispatch && r.driverChangedPending && r.driver && !r.outsideDriver){
+        _dxExtra.innerHTML='<button onclick="reopenDriverChangeNotices('+r.id+')" style="width:100%;margin-bottom:.6rem;padding:.55rem .8rem;background:#fff7ed;color:#b45309;border:1.5px solid #f59e0b;border-radius:8px;font-family:inherit;font-size:.84rem;font-weight:700;cursor:pointer;">\uD83D\uDCE3 Driver changed \u2014 send the updated confirmation text</button>'+_dxExtra.innerHTML;
+      }
+    }catch(e){}
+    // v1551: pilot (Chase, Morgan): ask for / re-send a rating link on a paid ride; also the way back after "Not now".
+    try{
+      if(_ratingsPilot() && r.status==='paid' && r.driver && !r.outsideDriver){
+        _dxExtra.innerHTML='<button onclick="_showRatingOffer('+r.id+',true)" style="width:100%;margin-bottom:.6rem;padding:.55rem .8rem;background:#f3eeff;color:#6d28d9;border:1.5px solid #c4b5fd;border-radius:8px;font-family:inherit;font-size:.84rem;font-weight:700;cursor:pointer;">\u2B50 '+(r.ratingToken?'Text the rating link again':'Ask for a rating')+'</button>'+_dxExtra.innerHTML;
       }
     }catch(e){}
   }
@@ -16971,6 +16935,7 @@ async function _saveMarkPaidCombined(rideId){
     // Venmo prompt only ever needed the LOCAL ride state above, which was already correct.
     var _ridForFee=r.id;
     try{ _maybeOfferFeeAndPaid(_ridForFee); }catch(e){}
+    try{ maybeOfferRating(_ridForFee); }catch(e){}
   }catch(err){
     try{ console.error('[MarkPaid] save threw:', err && (err.stack||err.message) || err); }catch(_e){}
     try{ showToast('\u26A0\uFE0F Save error: '+((err&&err.message)||'unknown')+' \u2014 nothing was saved, try again'); }catch(_e){}
@@ -17156,6 +17121,7 @@ async function _dashSaveInvoicePaid(rideId){
   try{ if(typeof refreshDash==='function') refreshDash(); }catch(e){}
   try{ if(typeof renderIncome==='function' && document.getElementById('page-income') && document.getElementById('page-income').classList.contains('active')) renderIncome(); }catch(e){}
   try{ _maybeOfferFeeAndPaid(rideId); }catch(e){ console.warn(e); }
+  try{ maybeOfferRating(rideId); }catch(e){}
 }
 
 // Generic tip-payment-method toggle, built for the places that didn't have one: the original
@@ -18352,6 +18318,7 @@ async function savePaymentAndMaybeReceipt(){
   // before the client has actually paid (e.g. invoiced through Square, paid days later).
   var _ridForFee=r.id;
   setTimeout(function(){ try{ _maybeOfferFeeAndPaid(_ridForFee); }catch(e){} }, 200);
+  try{ maybeOfferRating(_ridForFee); }catch(e){}
 }
 
 // Send the receipt to the client. Uses SMS if we have a phone number (opens the
@@ -20652,6 +20619,173 @@ function openLogMiles(rideId, billLater){
 // from a standalone mileage log, since a ride can be logged well before the client has
 // actually paid (e.g. invoiced through Square, paid days later) — asking to pay the
 // owner's fee before the driver has been paid themselves would be backwards.
+// ─── DRIVER RATINGS (v1551, pilot: Chase and Morgan only) ───────────────────────────────────────────────
+// After a ride is marked paid, offer to text the client a link to rate.html (a public page like book.html). They tap 1-5 stars on ride experience,
+// politeness, cleanliness and overall service. Ratings are written to nda/kat/ratings/<token>; this phone reads them back for the averages card on
+// Home. A score of 2 or less on any one thing tells the client's owner (in-app notice + push), sent by whichever pilot phone sees it first.
+var _RATING_CATS=[['ride','Ride experience'],['polite','Politeness'],['clean','Cleanliness'],['overall','Overall service']];
+var _RATING_LOW=2;
+// v1552: RATINGS_OPEN=false = beta, only Chase and Morgan see or use ratings. Flip to true (one line, new build) to open it to every driver: each driver can then
+// text the rating link to their own clients, and sees ratings + comments about ANY driver on THEIR clients (the client owner's view). Chase always sees all.
+var RATINGS_OPEN=false;
+function _ratingsPilot(){ return !!(currentUser && (RATINGS_OPEN || currentUser.name==='Chase' || currentUser.name==='Morgan')); }
+function _ratingsSeeAll(){ return !!(currentUser && (currentUser.name==='Chase' || (!RATINGS_OPEN && currentUser.name==='Morgan'))); }
+function _ratingsCanSee(x){
+  if(!x || !_ratingsPilot()) return false;
+  if(_ratingsSeeAll()) return true;
+  var me=(typeof getMyDriverName==='function')?getMyDriverName():''; if(!me) return false;
+  var owner=x.owner||getClientOwner(x.client)||''; return _ownerGroup(owner).indexOf(me)>=0;
+}
+function _ratingToken(){ var a=new Uint8Array(12); crypto.getRandomValues(a); return Array.prototype.map.call(a,function(b){return ('0'+b.toString(16)).slice(-2);}).join(''); }
+async function _ratingCardDataUrl(driverName, vi){
+  try{
+    var cv=await _buildDriverCardCanvas(driverName, vi), W=360, H=Math.round(cv.height*W/cv.width);
+    var o=document.createElement('canvas'); o.width=W; o.height=H; var x=o.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,W,H); x.drawImage(cv,0,0,W,H);
+    return o.toDataURL('image/jpeg',0.8);
+  }catch(e){ _swallowLog('ratingCard',e); return ''; }
+}
+// v1553: the owner's logo, scaled to 96 px so the request record stays small. '' when there is none or it will not load.
+function _ratingLogoDataUrl(src){
+  return new Promise(function(res){
+    try{
+      if(!src){ res(''); return; }
+      var im=new Image(); var done=false; var t=setTimeout(function(){ if(!done){ done=true; res(''); } },4000);
+      im.onload=function(){ if(done) return; done=true; clearTimeout(t); try{ var k=96/Math.max(im.width,im.height,1); var w=Math.max(1,Math.round(im.width*Math.min(1,k))), h=Math.max(1,Math.round(im.height*Math.min(1,k))); var c=document.createElement('canvas'); c.width=w; c.height=h; c.getContext('2d').drawImage(im,0,0,w,h); res(c.toDataURL('image/png')); }catch(e){ res(''); } };
+      im.onerror=function(){ if(!done){ done=true; clearTimeout(t); res(''); } };
+      im.src=src;
+    }catch(e){ res(''); }
+  });
+}
+// Called after every "marked paid" path. Waits for the Venmo/fee prompt to be answered first so two pop-ups never stack.
+function maybeOfferRating(rideId){
+  try{
+    if(!_ratingsPilot()) return;
+    var tries=0;
+    (function wait(){
+      if(document.getElementById('venmo-offer-overlay') && tries++<150){ setTimeout(wait,800); return; }
+      setTimeout(function(){ try{ _showRatingOffer(rideId,false); }catch(e){ _swallowLog('ratingOffer',e); } },500);
+    })();
+  }catch(e){ _swallowLog('maybeOfferRating',e); }
+}
+function _ratingClientPhone(r){ var d=String((r&&r.phone)||'').replace(/\D/g,''); if(d.length===11&&d[0]==='1') d=d.slice(1); return d.length===10?d:''; }
+function _showRatingOffer(rideId, manual){
+  var r=_rideById(rideId); if(!r || !_ratingsPilot()) return;
+  if(!manual && (r.ratingAsked || r.status!=='paid')) return;
+  if(!r.driver || r.outsideDriver || r.driver==='__outside__') { if(manual) showToast('This ride has no NWDA driver to rate'); return; }
+  try{ if(typeof clientIsDriver==='function' && clientIsDriver(r.client)) return; }catch(e){}
+  var phone=_ratingClientPhone(r);
+  if(!phone){ if(manual) showToast('No phone number saved for '+r.client); return; }
+  var old=document.getElementById('rating-offer-overlay'); if(old) old.remove();
+  var cf=String(r.client||'').trim().split(/\s+/)[0], df=driverShortName(r.driver);
+  var ov=document.createElement('div'); ov.id='rating-offer-overlay';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.65);z-index:14000;display:flex;align-items:center;justify-content:center;padding:1.5rem;';
+  ov.innerHTML='<div style="background:#fff;border-radius:14px;max-width:340px;width:100%;padding:1.25rem;box-shadow:0 20px 50px rgba(0,0,0,.3);">'
+    +'<div style="font-size:1.05rem;font-weight:700;color:#0f172a;margin-bottom:.35rem;">\u2B50 Ask '+escHtml(cf)+' to rate '+escHtml(df)+'?</div>'
+    +'<div style="font-size:.82rem;color:#475569;margin-bottom:1rem;">This texts '+escHtml(cf)+' a link with '+escHtml(df)+'\u2019s driver card and four star ratings: ride experience, politeness, cleanliness and overall service.</div>'
+    +'<div style="display:flex;gap:.5rem;"><button id="rate-offer-no" style="padding:.7rem 1rem;background:none;border:1.5px solid #e2e8f0;color:#475569;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:600;cursor:pointer;">Not now</button>'
+    +'<button id="rate-offer-go" style="flex:1;padding:.7rem;background:#7c3aed;color:#fff;border:none;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:700;cursor:pointer;">\uD83D\uDCAC Text the rating link</button></div></div>';
+  document.body.appendChild(ov);
+  ov.querySelector('#rate-offer-no').addEventListener('click',function(){ ov.remove(); if(!manual && !r.ratingAsked){ r.ratingAsked='skipped'; try{ touchRide(r,'rating skipped'); saveRides(); }catch(e){} } });
+  var go=ov.querySelector('#rate-offer-go');
+  go.addEventListener('click', async function(){
+    go.disabled=true; go.textContent='Preparing\u2026';
+    try{
+      var token=r.ratingToken||_ratingToken();
+      var owner=(typeof getClientOwnerForRide==='function'?getClientOwnerForRide(r):'')||(typeof feeOwnerFor==='function'?feeOwnerFor(r.createdBy):'')||'';
+      var prof=(DRIVER_PROFILES&&DRIVER_PROFILES[owner])||{};
+      var card=await _ratingCardDataUrl(r.driver, _rideCardVi(r));
+      var logo=await _ratingLogoDataUrl(prof.logo||'');
+      var rec={ rideId:r.id, rideDate:r.date||'', driver:r.driver, driverFirst:df, client:r.client||'', clientFirst:cf, owner:owner, brand:((prof.businessName||'').trim()||'Northwest Drivers Association'), logo:logo, accent:((prof.logoAccentColor||'').trim()), card:card, createdAt:Date.now(), createdBy:(currentUser&&currentUser.name)||'' };
+      await ensureFbAuth();
+      await Promise.race([ fbRef('nda/kat/ratingRequests/'+token).set(rec), new Promise(function(_,rej){ setTimeout(function(){ rej(new Error('timed out saving the rating request')); },12000); }) ]);
+      r.ratingToken=token; r.ratingAsked=_syncNow(); r.ratingAskedBy=(currentUser&&currentUser.name)||'';
+      _protectRide(r.id); touchRide(r,'rating link texted');
+      try{ var ok=await saveRides(); if(ok) window._pendingUnsavedRideIds.delete(r.id); }catch(e){ _swallowLog('saveRides',e); }
+      var link=location.origin+location.pathname.replace(/[^/]*$/,'')+'rate.html?t='+token;
+      var body='Hi '+cf+', thank you for riding with '+df+'! We would love to hear how it went. It takes about 20 seconds: '+link;
+      ov.remove();
+      window.location.href='sms:'+phone+(isiOS?'&':'?')+'body='+encodeURIComponent(body);
+    }catch(e){ go.disabled=false; go.textContent='\uD83D\uDCAC Text the rating link'; showToast('Could not prepare the link: '+((e&&e.message)||'try again'),'error'); }
+  });
+}
+var _ratingsCache={at:0,data:null};
+async function _loadRatings(force){
+  if(!force && _ratingsCache.data && Date.now()-_ratingsCache.at<60000) return _ratingsCache.data;
+  await ensureFbAuth();
+  var snap=await fbRef('nda/kat/ratings').once('value'); var v=snap.val()||{};
+  _ratingsCache={at:Date.now(),data:v}; return v;
+}
+function _ratingMinScore(rec){ var m=6; _RATING_CATS.forEach(function(c){ var n=+rec[c[0]]; if(n>=1&&n<=5&&n<m) m=n; }); return m===6?null:m; }
+function _ratingStats(all){
+  var by={}, tot={n:0,sum:0};
+  Object.keys(all||{}).forEach(function(k){
+    var x=all[k]; if(!x||!x.driver) return;
+    var d=by[x.driver]||(by[x.driver]={n:0,sums:{},counts:{}});
+    d.n++; var rs=0, rc=0;
+    _RATING_CATS.forEach(function(c){ var v=+x[c[0]]; if(v>=1&&v<=5){ d.sums[c[0]]=(d.sums[c[0]]||0)+v; d.counts[c[0]]=(d.counts[c[0]]||0)+1; rs+=v; rc++; } });
+    if(rc){ tot.n++; tot.sum+=rs/rc; }
+  });
+  return {by:by,total:tot};
+}
+// A score of 2 or less on any one thing: tell the client's owner. The claim on alertedAt means only one phone sends it.
+async function _sendRatingAlerts(all){
+  var keys=Object.keys(all||{});
+  for(var i=0;i<keys.length;i++){
+    var k=keys[i], x=all[k]; if(!x||x.alertedAt) continue;
+    var low=[]; _RATING_CATS.forEach(function(c){ var v=+x[c[0]]; if(v>=1&&v<=_RATING_LOW) low.push(c[1]+' '+v+'\u2605'); });
+    if(!low.length) continue;
+    try{
+      var res=await fbRef('nda/kat/ratings/'+k+'/alertedAt').transaction(function(cur){ return cur?undefined:Date.now(); });
+      if(!res.committed) continue;
+      var owner=x.owner||getClientOwner(x.client)||'';
+      var who=_ownerGroup(owner).filter(Boolean);
+      var ride=_rideById(x.rideId)||{id:x.rideId};
+      var msg='Low rating: '+(x.client||'A client')+' rated '+driverShortName(x.driver)+' \u2014 '+low.join(', ')+(x.rideDate?' (ride '+x.rideDate+')':'')+'.'+(x.comment?' \u201C'+String(x.comment).slice(0,90)+(String(x.comment).length>90?'\u2026':'')+'\u201D':'');
+      who.forEach(function(n){
+        addNotification(n, ride, 'rating_alert', msg, true);
+        try{ sendPushToDriver(n, '\u26A0\uFE0F Low rating \u2014 NWDA', msg, {rideId:x.rideId,type:'rating_alert'}); }catch(e){}
+      });
+      await saveNotifs(); try{ updateNotifBadge(); }catch(e){}
+    }catch(e){ _swallowLog('ratingAlert',e); }
+  }
+}
+function _stars(v){ var n=Math.round(v*10)/10; return '\u2605 '+n.toFixed(1); }
+async function renderDashRatings(){
+  var box=document.getElementById('dash-ratings'); if(!box) return;
+  if(!_ratingsPilot()){ box.innerHTML=''; return; }
+  try{
+    var all0=await _loadRatings(false);
+    try{ await _sendRatingAlerts(all0); }catch(e){ _swallowLog('ratingAlerts',e); }
+    var all={}; Object.keys(all0).forEach(function(k){ if(_ratingsCanSee(all0[k])) all[k]=all0[k]; });
+    var st=_ratingStats(all), names=Object.keys(st.by).sort();
+    var h='<div style="background:var(--white);border:1.5px solid var(--light);border-radius:14px;padding:1rem 1.1rem;">'
+      +'<div style="display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;"><div style="font-weight:800;font-size:1rem;">\u2B50 Driver ratings</div><div style="font-size:.7rem;color:var(--mid);">'+(RATINGS_OPEN?(_ratingsSeeAll()?'all clients':'your clients'):'beta: only you and Morgan see this')+'</div></div>';
+    if(!st.total.n){ h+='<div style="font-size:.85rem;color:var(--mid);margin-top:.5rem;">No ratings yet. After you mark a ride paid, you\u2019ll be asked to text the client a rating link.</div>'; }
+    else{
+      h+='<div style="font-size:.85rem;color:var(--mid);margin:.35rem 0 .7rem;">All drivers: <b style="color:var(--black);">'+_stars(st.total.sum/st.total.n)+'</b> from '+st.total.n+' rating'+(st.total.n===1?'':'s')+'</div>';
+      names.forEach(function(nm){
+        var d=st.by[nm], tot=0, cnt=0, cells='';
+        _RATING_CATS.forEach(function(c){ var a=d.counts[c[0]]?d.sums[c[0]]/d.counts[c[0]]:null; if(a!=null){ tot+=d.sums[c[0]]; cnt+=d.counts[c[0]]; } cells+='<div style="font-size:.72rem;color:var(--mid);">'+c[1]+'<br><b style="color:var(--black);font-size:.85rem;">'+(a==null?'\u2014':_stars(a))+'</b></div>'; });
+        h+='<div style="border-top:1px solid var(--light);padding:.65rem 0;"><div style="display:flex;justify-content:space-between;"><b>'+escHtml(nm)+'</b><span style="font-size:.85rem;"><b>'+(cnt?_stars(tot/cnt):'\u2014')+'</b> \u00B7 '+d.n+'</span></div>'
+          +'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:.3rem;margin-top:.35rem;">'+cells+'</div></div>';
+      });
+      var lows=Object.keys(all).map(function(k){return all[k];}).filter(function(x){var m=x&&_ratingMinScore(x); return m!=null&&m<=_RATING_LOW;}).sort(function(a,b){return (b.at||0)-(a.at||0);}).slice(0,5);
+      if(lows.length){
+        h+='<div style="border-top:1px solid var(--light);padding-top:.6rem;font-size:.78rem;color:#b45309;"><b>Low scores (2\u2605 or less)</b>';
+        lows.forEach(function(x){ var bits=[]; _RATING_CATS.forEach(function(c){ if(+x[c[0]]>=1&&+x[c[0]]<=_RATING_LOW) bits.push(c[1]+' '+x[c[0]]+'\u2605'); }); h+='<div>'+escHtml(x.client||'')+' \u2192 '+escHtml(driverShortName(x.driver))+': '+escHtml(bits.join(', '))+'</div>'; });
+        h+='</div>';
+      }
+      var cm=Object.keys(all).map(function(k){return all[k];}).filter(function(x){return x&&x.comment;}).sort(function(a,b){return (b.at||0)-(a.at||0);}).slice(0,8);
+      if(cm.length){
+        h+='<div style="border-top:1px solid var(--light);padding-top:.6rem;margin-top:.2rem;font-size:.8rem;"><b>Comments</b>';
+        cm.forEach(function(x){ var m=_ratingMinScore(x); h+='<div style="margin-top:.45rem;"><span style="color:var(--mid);">'+escHtml(x.client||'')+' \u2192 '+escHtml(driverShortName(x.driver))+(x.rideDate?' \u00B7 '+escHtml(x.rideDate):'')+(m!=null?' \u00B7 lowest '+m+'\u2605':'')+'</span><div style="white-space:pre-wrap;color:var(--black);">\u201C'+escHtml(x.comment)+'\u201D</div></div>'; });
+        h+='</div>';
+      }
+    }
+    box.innerHTML=h+'</div>';
+  }catch(e){ box.innerHTML=''; _swallowLog('renderDashRatings',e); }
+}
+
 function _maybeOfferFeeAndPaid(rideId){
   var r=_rideById(rideId);
   if(!r) return;
@@ -23359,7 +23493,8 @@ function _ownerGroup(owner){
 // Moves what identifies a client (name, phone, email, addresses, notes) to the new driver's list and makes them the client's owner.
 // Ride history is NOT moved. Rides that exist now keep their previous owner for fees (feeOwnerLocked), except upcoming rides that are
 // being reassigned along with the client (includeRides).
-async function _transferClientOwnership(clientName, fromDrivers, toDriver, includeRides){
+// v1545: `correction` = the previous owner was recorded by mistake (Check owners), so past rides are NOT locked to them: they follow the right owner.
+async function _transferClientOwnership(clientName, fromDrivers, toDriver, includeRides, correction){
   var key=(clientName||'').trim().toLowerCase(); if(!key) return;
   var loginOf=function(d){ return Object.keys(USER_DRIVER_MAP).find(function(k){ return USER_DRIVER_MAP[k]===d; })||d; };
   var driverOf=function(k){ return USER_DRIVER_MAP[k]||k; };
@@ -23387,7 +23522,7 @@ async function _transferClientOwnership(clientName, fromDrivers, toDriver, inclu
     else importedClients[toLogin].push(rec);
   }
   // 2. fees stay with the previous owner for rides that already exist
-  if(prevOwner && prevOwner!==toDriver){
+  if(!correction && prevOwner && prevOwner!==toDriver){
     var today=toDateStr(nowET());
     (rides||[]).forEach(function(r){
       if(!r||!r.client||r.client.trim().toLowerCase()!==key||r.feeOwnerLocked) return;
@@ -24892,7 +25027,8 @@ function _otherDriverClientsAtAddress(addrs, thisClient, myOwner){
   Object.keys(db).forEach(function(key){
     var c=db[key]; if(!c||!c.name||key===me) return;
     var owner=null; try{ owner=getClientOwner(c.name); }catch(e){}
-    if(!owner && Array.isArray(c.drivers) && c.drivers.length===1) owner=c.drivers[0];
+    // v1544: no fallback to "the one driver who drove them". A driver is not an owner: Tammie Bennett (Kat's client) came up as "a client of Jim"
+    // because Jim had driven her. Only a client whose owner is actually known counts as another driver's client.
     if(!owner || owner===myOwner) return;
     var saved=[c.address, c.address2];
     try{ (getClientAddresses(key)||[]).forEach(function(x){ saved.push(x&&x.address); }); }catch(e){}
@@ -25912,6 +26048,7 @@ function refreshDash(){
   const now=nowET(), todayStr=toDateStr(now);
   document.getElementById('dash-date').textContent=now.toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
 
+  try{ renderDashRatings(); }catch(e){}   // v1551: pilot only
   // Anything that didn't actually save yet - the single most urgent thing to surface
   try{ renderDashSaveFailed(); }catch(e){}
   // Rides that failed to load at all (fell back to empty rather than stale demo data) - the
@@ -31105,8 +31242,8 @@ function buildMemberCard(d, opts){
       ?`<a href="https://venmo.com/${_venmoHandle}" target="_blank" style="color:var(--gold);font-size:.8rem;font-weight:600;text-decoration:none;">↗ Pay @${_venmoHandle}</a>`
       :'';
 
-    const editField=(label,val,fieldId,placeholder)=>canEdit
-      ?`<div style="margin-bottom:.45rem;">
+    const editField=(label,val,fieldId,placeholder,wrapStyle)=>canEdit
+      ?`<div style="margin-bottom:.45rem;${wrapStyle||''}">
           <div style="font-size:.62rem;color:var(--mid);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">${label}</div>
           <input class="prof-fld" type="text" id="${fieldId}-${dk}" value="${val||''}" placeholder="${placeholder}"
             />
@@ -31158,9 +31295,11 @@ function buildMemberCard(d, opts){
           +'<span id="myinfo-chev-'+dk+'" style="display:inline-block;transition:transform .15s;transform:'+(_sectionCollapsed('infoCollapsed_'+dk,false)?'rotate(-90deg)':'rotate(0deg)')+';color:var(--mid);font-size:.75rem;">\u25be</span>'
           +'</div>'
           +'<div id="myinfo-body-'+dk+'" style="display:'+(_sectionCollapsed('infoCollapsed_'+dk,false)?'none':'grid')+';grid-template-columns:1fr 1fr;column-gap:1rem;row-gap:.1rem;align-items:start;">') : ''}
-        ${editField('Email',prof.email,'prof-email','email@example.com')}
-        ${editField('Vehicle Year',prof.vehicleYear,'prof-vehicleyear','e.g. 2022')}
-        ${editField('Vehicle Make/Model',prof.vehicle,'prof-vehicle','e.g. Toyota Camry')}
+        ${editField('Email',prof.email,'prof-email','email@example.com','grid-column:1/-1;')}
+        ${canEdit?'<div style="grid-column:1/-1;display:flex;gap:.6rem;align-items:flex-start;">':''}
+        ${editField('Vehicle Year',prof.vehicleYear,'prof-vehicleyear','2022','flex:0 0 5.2rem;min-width:0;')}
+        ${editField('Vehicle Make/Model',prof.vehicle,'prof-vehicle','e.g. Toyota Camry','flex:1 1 auto;min-width:0;')}
+        ${canEdit?'</div>':''}
         ${canEdit?('<div style="margin-bottom:.45rem;grid-column:1/-1;">'
           +'<div style="font-size:.62rem;color:var(--mid);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Home address</div>'+'<input class="prof-fld" type="text" id="prof-homeaddress-'+dk+'" value="'+(prof.homeAddress||'')+'" placeholder="Your home address">'+'</div>'
           +'<div style="margin-bottom:.45rem;">'
@@ -39265,6 +39404,78 @@ function _askCleanupNames(changes){
     };
   });
 }
+// v1544: "Check owners" (account owner only). Looks at the rides on this phone's list (not the archive) and finds clients whose owner the app shows
+// does not match who the rides were created for. The owner is either a tag (clientOwners) or, when there is no tag, the creator of the client's first
+// ride (getClientOwner). Tammie Bennett (Kat's client) came up as Jim's. A client is listed when most of their rides with a creator belong to a
+// different owner than the one shown. Nothing changes until the ticked rows are applied. v1545: archived rides are loaded and counted too, and a fix
+// runs _transferClientOwnership (contact card moves to the right driver's list, owner tag set, no fee locking). Past rides follow the new owner.
+function _scanClientOwnerRows(){
+  var tally={}, names={};
+  (rides||[]).forEach(function(r){
+    if(!r||!r.client||!r.createdBy||r.status==='cancelled') return;
+    var k=r.client.trim().toLowerCase(); if(!k) return;
+    var o=feeOwnerFor(r.createdBy); if(!o) return;
+    if(!tally[k]) tally[k]={}; tally[k][o]=(tally[k][o]||0)+1; names[k]=names[k]||r.client.trim();
+  });
+  var out=[];
+  Object.keys(tally).forEach(function(k){
+    if(_isGroupDriverName(k)) return;
+    var cur=null; try{ cur=getClientOwner(names[k]); }catch(e){}
+    if(!cur) return;
+    var t=tally[k], total=0, best=null;
+    Object.keys(t).forEach(function(o){ total+=t[o]; if(best===null || t[o]>t[best]) best=o; });
+    if(total<2 || best===cur) return;
+    if((t[cur]||0)>=t[best]) return;                        // a tie is not a mismatch
+    var tagged=!!(clientOwners && clientOwners[k]);
+    out.push({ key:k, name:names[k], cur:cur, best:best, tagged:tagged, counts:t });
+  });
+  out.sort(function(a,b){ return a.name.localeCompare(b.name); });
+  return out;
+}
+async function scanClientOwners(){
+  if(!(typeof isCurrentUserOwner==='function' && isCurrentUserOwner())){ showToast('Only the account owner can run this','error'); return; }
+  // v1545: older (archived) rides are included. They are loaded view-only first, the same way the Clients page loads them on demand.
+  var _archNote='';
+  try{
+    if(typeof _historyPending==='function' && _historyPending()){
+      showToast('Loading older rides\u2026');
+      var _okH=await ensureHistoryLoaded();
+      if(!_okH && _historyPending()){ showToast('Couldn\u2019t load older rides \u2014 check your connection and try again','error'); return; }
+    }
+  }catch(e){ _swallowLog('scanClientOwners.history',e); }
+  var rows=_scanClientOwnerRows();
+  if(!rows.length){ showToast('Checked all rides, including older ones: no client owner looks wrong \u2713'); return; }
+  var first=function(n){ return String(n||'').split(' ')[0]; };
+  var ov=document.createElement('div'); ov.id='scan-owners-overlay';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:15000;display:flex;align-items:center;justify-content:center;padding:1.2rem;';
+  var list=rows.map(function(x,i){
+    var cnt=Object.keys(x.counts).map(function(o){ return first(o)+' '+x.counts[o]; }).join(', ');
+    return '<label style="display:flex;align-items:flex-start;gap:.6rem;padding:.55rem 0;border-bottom:1px solid var(--light);cursor:pointer;">'
+      +'<input type="checkbox" class="so-chk" data-i="'+i+'" '+(x.tagged?'':'checked')+' style="width:18px;height:18px;flex-shrink:0;margin-top:2px;">'
+      +'<span style="flex:1;min-width:0;"><span style="display:block;font-weight:700;font-size:.9rem;color:#0f172a;word-break:break-word;">'+escHtml(x.name)+'</span>'
+      +'<span style="display:block;font-size:.8rem;color:#475569;">Shown as <b>'+escHtml(first(x.cur))+'\u2019s</b> \u2192 change to <b>'+escHtml(first(x.best))+'\u2019s</b></span>'
+      +'<span style="display:block;font-size:.72rem;color:#64748b;">Rides created for: '+escHtml(cnt)+(x.tagged?' \u00B7 owner was set by hand (not ticked)':'')+'</span></span></label>';
+  }).join('');
+  ov.innerHTML='<div style="background:#fff;border-radius:16px;max-width:430px;width:100%;max-height:85vh;display:flex;flex-direction:column;padding:1.2rem;box-shadow:0 24px 60px rgba(0,0,0,.35);">'
+    +'<div style="font-size:1.05rem;font-weight:800;color:#0f172a;">'+rows.length+' client'+(rows.length===1?'':'s')+' may have the wrong owner</div>'
+    +'<div style="font-size:.8rem;color:#475569;margin:.3rem 0 .6rem;line-height:1.4;">The owner shown does not match who the rides were created for. Untick any that are right. Fixing a client moves their contact card to the right owner\u2019s list and makes that driver the owner. Past rides, older ones included, follow the new owner for fees (a ride with a locked fee owner keeps it). Rides themselves are not edited.</div>'
+    +'<div style="overflow-y:auto;flex:1;border-top:1px solid var(--light);">'+list+'</div>'
+    +'<div style="display:flex;gap:.6rem;margin-top:.9rem;">'
+    +'<button id="so-no" style="flex:1;padding:.7rem;border:1.5px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-weight:700;font-family:inherit;cursor:pointer;">Close</button>'
+    +'<button id="so-yes" style="flex:1;padding:.7rem;border:none;border-radius:10px;background:#0f766e;color:#fff;font-weight:700;font-family:inherit;cursor:pointer;">Fix ticked</button></div></div>';
+  document.body.appendChild(ov);
+  document.getElementById('so-no').onclick=function(){ ov.remove(); };
+  document.getElementById('so-yes').onclick=async function(){
+    var picked=[]; ov.querySelectorAll('.so-chk').forEach(function(c){ if(c.checked) picked.push(rows[parseInt(c.getAttribute('data-i'),10)]); });
+    ov.remove();
+    if(!picked.length) return;
+    if(!clientOwners) clientOwners={};
+    var ok=true;
+    try{ for(var i=0;i<picked.length;i++){ await _transferClientOwnership(picked[i].name, _ownerGroup(picked[i].cur), picked[i].best, false, true); } }catch(e){ ok=false; _swallowLog('scanClientOwners',e); }
+    try{ renderClients(); }catch(e){}
+    showToast(ok ? 'Fixed '+picked.length+' client owner'+(picked.length===1?'':'s')+' \u2713' : 'Saved on this phone, but the change did not reach the database \u2014 check your connection and run it again', ok?undefined:'error');
+  };
+}
 async function repairImportedClients(){
   var driver=clientStoreDriver();
   if(!driver){ showToast('Please sign in first','error'); return; }
@@ -40007,6 +40218,7 @@ function renderClients(){
   // start over every January 1, Eastern time); a client's lifetime numbers are in the client's ... menu (Lifetime rides), which loads the archive
   // only when that is tapped. (v1460's delayed background read is gone.) Cancelled rides are not counted or billed; a cancellation fee is billed.
   if(!document.getElementById('client-list')) return;
+  try{ var _so=document.getElementById('scan-owners-btn'); if(_so) _so.style.display=(typeof isCurrentUserOwner==='function'&&isCurrentUserOwner())?'':'none'; }catch(e){}
   const admin    = isAdmin();
   const myDriver = getMyDriverName();
   document.getElementById('client-page-title').textContent = admin?'Client Directory':'My Clients';

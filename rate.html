@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="rate-version" content="v1553">
+<meta http-equiv="Cache-Control" content="no-cache, must-revalidate">
+<meta name="robots" content="noindex">
+<title>Rate your ride</title>
+<style>
+  :root{ --black:#1a0d2e; --white:#fdfcff; --gold:#7c3aed; --mid:#463c5f; --light:#e2d9f3; --surface:#f7f3ff; --star:#f59e0b; }
+  *{box-sizing:border-box;}
+  body{margin:0; font-family:'DM Sans',-apple-system,sans-serif; background:var(--white); color:var(--black); min-height:100vh;}
+  .wrap{max-width:480px; margin:0 auto; min-height:100vh; display:flex; flex-direction:column;}
+  .screen{display:none; flex-direction:column; flex:1;}
+  .screen.active{display:flex;}
+  .topbar{background:var(--black); color:#fff; padding:1.3rem 1.25rem 1rem;}
+  .tb{display:flex; align-items:center; gap:.7rem;}
+  .logo{flex-shrink:0; width:42px; height:42px; border-radius:9px; background:rgba(255,255,255,.12); overflow:hidden; display:none; align-items:center; justify-content:center;}
+  .logo img{width:100%; height:100%; object-fit:contain; display:block;}
+  .brand{font-family:Georgia,serif; font-size:1.2rem; letter-spacing:.4px; overflow-wrap:anywhere;}
+  .sub{font-size:.76rem; color:#c9c0da; margin-top:.2rem;}
+  .body{padding:1.4rem 1.25rem 2rem; flex:1;}
+  h1{font-size:1.45rem; margin:0 0 .3rem;}
+  .lead{color:var(--mid); line-height:1.5; margin:0 0 1.1rem;}
+  .card{text-align:center; margin:0 0 1.3rem;}
+  .card img{width:100%; max-width:280px; border-radius:14px; box-shadow:0 8px 22px rgba(0,0,0,.18);}
+  .who{font-size:.8rem; color:var(--mid); margin-top:.5rem;}
+  .row{padding:.85rem 0; border-top:1px solid var(--light);}
+  .row b{display:block; margin-bottom:.35rem; font-size:1rem;}
+  .stars{display:flex; gap:.35rem;}
+  .star{flex:1; max-width:62px; height:52px; border:1.5px solid var(--light); background:#fff; border-radius:10px; font-size:1.7rem; line-height:1; color:#cbc3dc; cursor:pointer; padding:0; font-family:inherit;}
+  .star.on{color:var(--star); border-color:var(--star); background:#fffbeb;}
+  .hint{font-size:.72rem; color:var(--mid); margin-top:.3rem; min-height:1em;}
+  button.go{width:100%; margin-top:1.2rem; padding:.95rem; background:var(--gold); color:#fff; border:none; border-radius:12px; font-size:1.05rem; font-weight:700; font-family:inherit; cursor:pointer;}
+  button.go:disabled{opacity:.45; cursor:default;}
+  .err{color:#b91c1c; font-size:.85rem; margin-top:.7rem; min-height:1em;}
+  textarea{width:100%; min-height:96px; margin-top:.4rem; padding:.7rem; border:1.5px solid var(--light); border-radius:10px; font:inherit; font-size:1rem; resize:vertical; background:#fff; color:var(--black);}
+  .big{font-size:3rem; text-align:center; margin:1.5rem 0 .5rem;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="screen active" id="s-load"><div class="body"><p class="lead">Loading…</p></div></div>
+
+  <div class="screen" id="s-invalid"><div class="topbar"><div class="brand">Rate your ride</div></div>
+    <div class="body"><h1>This link isn't working</h1><p class="lead">The rating link may be incomplete or no longer active. If you'd still like to share feedback, please reply to the text message you received.</p></div></div>
+
+  <div class="screen" id="s-thanks"><div class="topbar"><div class="tb"><div class="logo" data-logo></div><div><div class="brand" data-brand>Northwest Drivers Association</div></div></div></div>
+    <div class="body"><div class="big">🙏</div><h1 style="text-align:center;" id="thanks-h">Thank you!</h1><p class="lead" style="text-align:center;" id="thanks-p">Your rating was received.</p></div></div>
+
+  <div class="screen" id="s-form"><div class="topbar"><div class="tb"><div class="logo" data-logo></div><div><div class="brand" data-brand>Northwest Drivers Association</div><div class="sub" id="ride-sub"></div></div></div></div>
+    <div class="body">
+      <h1 id="h1">How was your ride?</h1>
+      <p class="lead">Tap the stars: 1 is poor, 5 is excellent.</p>
+      <div class="card" id="card"></div>
+      <div id="rows"></div>
+      <div class="row"><b>Anything else you would like to tell us?</b><div class="hint" style="margin:0;">Optional. Your comment goes to the people who look after your rides.</div><textarea id="comment" maxlength="1000" placeholder="Share any comments about your driver or the service"></textarea></div>
+      <button class="go" id="submit" disabled>Send my rating</button>
+      <div class="err" id="err"></div>
+    </div></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script>
+// Same project and anonymous sign-in as book.html. This page READS one record (ratingRequests/<token>: driver name, driver card picture, first names,
+// ride date) and WRITES one record (ratings/<token>), only if that token has not been rated yet. The token in the link is the only way in.
+const firebaseConfig = {
+  apiKey: "AIzaSyAfJLWQwemBO2VqxL8RYmvmDZ1LTzTE-g4",
+  authDomain: "nda-transportation.firebaseapp.com",
+  databaseURL: "https://nda-transportation-default-rtdb.firebaseio.com",
+  projectId: "nda-transportation",
+  storageBucket: "nda-transportation.firebasestorage.app",
+  messagingSenderId: "585911670194",
+  appId: "1:585911670194:web:746a9fa4d97a9171cc40ab"
+};
+const CATS=[['ride','Ride experience'],['polite','Politeness'],['clean','Cleanliness'],['overall','Overall experience with the service']];
+const WORDS=['','Poor','Fair','Good','Very good','Excellent'];
+let fbDB=null, token='', req=null; const score={};
+function go(id){ document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active')); document.getElementById(id).classList.add('active'); }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function brand(name, logo, accent){
+  document.querySelectorAll('[data-brand]').forEach(e=>e.textContent=name);
+  if(/^data:image\//.test(logo||'')) document.querySelectorAll('[data-logo]').forEach(e=>{ e.innerHTML='<img alt="" src="'+esc(logo)+'">'; e.style.display='flex'; });
+  document.title='Rate your ride - '+name;
+  var m=/^#([0-9a-f]{6})$/i.exec(accent||'');
+  if(m){ var n=parseInt(m[1],16), lum=(0.299*((n>>16)&255)+0.587*((n>>8)&255)+0.114*(n&255))/255; if(lum<0.6) document.documentElement.style.setProperty('--gold',accent); }
+}
+function fmtDate(d){ try{ var p=String(d).split('-'); return new Date(+p[0],+p[1]-1,+p[2]).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}); }catch(e){ return ''; } }
+function build(){
+  document.getElementById('h1').textContent=req.driverFirst?('How was your ride with '+req.driverFirst+'?'):'How was your ride?';
+  document.getElementById('ride-sub').textContent=req.rideDate?fmtDate(req.rideDate):'';
+  document.getElementById('card').innerHTML=(req.card?'<img alt="Your driver" src="'+esc(req.card)+'">':'')+'<div class="who">Your driver: <b>'+esc(req.driver||'')+'</b></div>';
+  var h=''; CATS.forEach(function(c){
+    h+='<div class="row"><b>'+esc(c[1])+'</b><div class="stars" role="radiogroup" aria-label="'+esc(c[1])+'">';
+    for(var i=1;i<=5;i++) h+='<button type="button" class="star" data-c="'+c[0]+'" data-v="'+i+'" role="radio" aria-checked="false" aria-label="'+i+' star'+(i>1?'s':'')+'">★</button>';
+    h+='</div><div class="hint" id="h-'+c[0]+'"></div></div>';
+  });
+  document.getElementById('rows').innerHTML=h;
+  document.querySelectorAll('.star').forEach(function(b){ b.addEventListener('click',function(){
+    var c=b.dataset.c, v=+b.dataset.v; score[c]=v;
+    document.querySelectorAll('.star[data-c="'+c+'"]').forEach(function(x){ var on=+x.dataset.v<=v; x.classList.toggle('on',on); x.setAttribute('aria-checked',+x.dataset.v===v?'true':'false'); });
+    document.getElementById('h-'+c).textContent=v+' of 5 — '+WORDS[v];
+    document.getElementById('submit').disabled=!CATS.every(function(k){return score[k[0]];});
+  }); });
+}
+document.getElementById('submit').addEventListener('click', async function(){
+  var btn=this, err=document.getElementById('err'); err.textContent=''; btn.disabled=true; btn.textContent='Sending…';
+  var rec={ rideId:req.rideId||null, rideDate:req.rideDate||'', driver:req.driver||'', client:req.client||'', owner:req.owner||'', at:firebase.database.ServerValue.TIMESTAMP };
+  CATS.forEach(function(c){ rec[c[0]]=score[c[0]]; });
+  var cm=(document.getElementById('comment').value||'').trim(); if(cm) rec.comment=cm.slice(0,1000);
+  try{
+    var res=await fbDB.ref('nda/kat/ratings/'+token).transaction(function(cur){ return cur?undefined:rec; });
+    if(!res.committed){ done(true); return; }
+    done(false);
+  }catch(e){ btn.disabled=false; btn.textContent='Send my rating'; err.textContent='Something went wrong sending this — please try again in a moment. ('+((e&&e.code)||(e&&e.message)||'error')+')'; }
+});
+function done(already){
+  document.getElementById('thanks-h').textContent=already?'Already received':'Thank you!';
+  document.getElementById('thanks-p').textContent=already?'We already have a rating for this ride. Thank you!':'Your rating was received'+(req.driverFirst?'. '+req.driverFirst+' appreciates you taking the time.':'.');
+  go('s-thanks');
+}
+(async function init(){
+  token=(new URLSearchParams(location.search).get('t')||'').trim();
+  if(!/^[a-f0-9]{16,64}$/i.test(token)){ go('s-invalid'); return; }
+  try{
+    firebase.initializeApp(firebaseConfig); fbDB=firebase.database(); await firebase.auth().signInAnonymously();
+    var snap=await fbDB.ref('nda/kat/ratingRequests/'+token).once('value');
+    if(!snap.exists()){ go('s-invalid'); return; }
+    req=snap.val()||{}; brand((req.brand||'Northwest Drivers Association'), req.logo, req.accent);
+    var prior=await fbDB.ref('nda/kat/ratings/'+token+'/at').once('value');
+    if(prior.exists()){ done(true); return; }
+    build(); go('s-form');
+  }catch(e){ console.warn(e); go('s-invalid'); }
+})();
+</script>
+</body>
+</html>
