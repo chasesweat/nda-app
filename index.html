@@ -5,7 +5,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="version" content="202608191558">
+<meta name="version" content="202608191559">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>NWDA App</title>
 
@@ -14874,6 +14874,14 @@ function _confWhenPhrase(dateStr){
 // really sends, since it's the literal same code either way. `ctx` carries every precomputed
 // value the branches need (time/driverLine/ownerSig/etc.) so this stays a pure function of
 // its inputs rather than reaching into outer scope.
+// v1559: extra stops on the ride (r.xstopAddr, semicolon-separated, the "Extra stop" rows on the ride card) were left out of the confirmation text.
+// Returns '' when there are none, else e.g. ", with a second pickup at X" / ", with additional pickups at X, then Y".
+function _confStopsPhrase(r){
+  var st=String((r&&r.xstopAddr)||'').split(';').map(function(x){return x.trim();}).filter(Boolean);
+  if(!st.length) return '';
+  if(st.length===1) return ', with a second pickup at '+st[0];
+  return ', with additional pickups at '+st.join(', then ');
+}
 function _buildRawConfirmDefaults(r, ctx){
   const { type, time, driverLine, driverLineShort, contact, sig, ownerSig, amount, terminalVal, flight, flightLink, dest, start } = ctx;
   // Defaulted rather than required: any caller that hasn't been updated still gets the exact
@@ -14886,7 +14894,7 @@ function _buildRawConfirmDefaults(r, ctx){
     // matching how this used to read before it was lost — falls back to a generic "the Airport"
     // rather than an empty destination if no terminal was recorded on this ride.
     const destPart = terminalVal ? (terminalVal+' Terminal') : 'the Airport';
-    const pickupPart = start ? (' at '+start) : '';
+    const pickupPart = start ? (' at '+start+_confStopsPhrase(r)) : '';
     message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+pickupPart+', going to '+destPart+'.\n\n'+
               driverLine+'\n\n'+
               'The Driver: Please review the attached photo to see what your driver and their vehicle look like.\n\n'+
@@ -14906,7 +14914,8 @@ function _buildRawConfirmDefaults(r, ctx){
     // Pick Up leads with flight + arrival terminal, not the destination address — matches
     // Chase's exact template.
     const termPart = terminalVal ? (', the '+terminalVal+' Terminal') : '';
-    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' from Flight # '+flight+termPart+'.\n\n'+
+    const _apStops=_confStopsPhrase(r);
+    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' from Flight # '+flight+termPart+(_apStops?(_apStops.replace(', with a second pickup at ',', with an additional stop at ').replace(', with additional pickups at ',', with additional stops at ')):'')+'.\n\n'+
               driverLineShort+'\n\n'+
               'The Driver: Please review the attached photo to see what your driver and their vehicle look like.\n\n'+
               'Safety: If there is a driver change, it will be communicated through this text thread only.\n\n'+
@@ -14922,7 +14931,8 @@ function _buildRawConfirmDefaults(r, ctx){
     // existing return-time field. Return time is omitted gracefully if not yet set.
     const going = dest || '(destination)';
     const returnPart = r.rt ? (' at '+fmtTime12(r.rt)) : '';
-    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' at '+start+' going to '+going+
+    const _rtStops=_confStopsPhrase(r);
+    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' at '+start+(_rtStops?_rtStops+',':'')+' going to '+going+
               ' returning to '+start+returnPart+'.\n\n'+
               driverLineShort+'\n\n'+
               'The Driver: Please review the attached photo to see what your driver and their vehicle look like.\n\n'+
@@ -14934,7 +14944,7 @@ function _buildRawConfirmDefaults(r, ctx){
     // Same structure as AP RUN, per Chase's instruction to reuse that text for One Way —
     // ground pickup/destination in place of AP RUN's pickup/terminal.
     const going = dest || '(destination)';
-    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' at '+start+', going to '+going+'.\n\n'+
+    message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+' at '+start+_confStopsPhrase(r)+', going to '+going+'.\n\n'+
               driverLine+'\n\n'+
               'The Driver: Please review the attached photo to see what your driver and their vehicle look like.\n\n'+
               'Safety: If there is a driver change, it will be communicated through this text thread only.\n\n'+
@@ -14945,7 +14955,7 @@ function _buildRawConfirmDefaults(r, ctx){
     // AP ROUND TRIP / anything else — not yet given an updated template, left on the
     // original generic wording on purpose rather than guessed at.
     const going = dest || '(destination)';
-    const fromPart = start ? ' from '+start : '';
+    const fromPart = start ? ' from '+start+_confStopsPhrase(r) : '';
     message = 'I am confirming your pickup scheduled for '+whenPhrase+' at '+time+fromPart+', going to '+going+'.\n\n'+
               driverLine+'\n\n'+contact+'\n\n'+
               flightLink+
@@ -15171,6 +15181,7 @@ function fillConfTemplate(tpl, r, sender, assigned){
     when:    (typeof _confWhenPhrase==='function' ? _confWhenPhrase(r && r.date) : 'tomorrow'),
     pickup:  r.pickup||'',
     dropoff: r.home||'',
+    stops:   String(r.xstopAddr||'').split(';').map(function(x){return x.trim();}).filter(Boolean).join('; '),   // v1559: {stops} for custom templates
     driver:  driverDisplayName(assigned),
     me:      (DRIVER_PROFILES[sender]&&DRIVER_PROFILES[sender].displayName) || (sender||'').split(' ')[0] || '',
     vehicle: r.vehicle||'',
